@@ -1,0 +1,120 @@
+import Fastify from 'fastify';
+import cors from '@fastify/cors';
+import jwt from '@fastify/jwt';
+import multipart from '@fastify/multipart';
+import fastifyStatic from '@fastify/static';
+import rateLimit from '@fastify/rate-limit';
+import swagger from '@fastify/swagger';
+import swaggerUi from '@fastify/swagger-ui';
+import { fileURLToPath } from 'url';
+import { dirname, join } from 'path';
+import { config } from './config/index.js';
+import { errorHandler } from './middleware/errorHandler.js';
+import routes from './routes/index.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = dirname(__filename);
+
+export const buildApp = async () => {
+  const fastify = Fastify({
+    logger: config.env === 'production' ? true : {
+      level: 'info',
+    },
+  });
+
+  // Register Swagger
+  await fastify.register(swagger, {
+    openapi: {
+      info: {
+        title: 'KazirangaFlavours API',
+        description: 'E-commerce API for KazirangaFlavours platform with authentication, products, cart, and order management',
+        version: '1.0.0',
+        contact: {
+          name: 'API Support',
+          email: 'support@kazirangaflavours.com',
+        },
+      },
+      servers: [
+        {
+          url: `http://${config.host}:${config.port}`,
+          description: 'Development server',
+        },
+      ],
+      tags: [
+        { name: 'Authentication', description: 'User authentication endpoints' },
+        { name: 'Products', description: 'Product management endpoints' },
+        { name: 'Cart', description: 'Shopping cart endpoints' },
+        { name: 'Orders', description: 'Order management endpoints' },
+        { name: 'Health', description: 'Health check endpoint' },
+      ],
+      components: {
+        securitySchemes: {
+          bearerAuth: {
+            type: 'http',
+            scheme: 'bearer',
+            bearerFormat: 'JWT',
+            description: 'Enter your JWT token',
+          },
+        },
+      },
+    },
+  });
+
+  // Register Swagger UI
+  await fastify.register(swaggerUi, {
+    routePrefix: '/documentation',
+    uiConfig: {
+      docExpansion: 'list',
+      deepLinking: true,
+    },
+    staticCSP: true,
+    transformStaticCSP: (header) => header,
+  });
+
+  // Register CORS
+  await fastify.register(cors, {
+    origin: config.cors.origin,
+    credentials: true,
+  });
+
+  // Register JWT
+  await fastify.register(jwt, {
+    secret: config.jwt.secret,
+  });
+
+  // Register multipart for file uploads
+  await fastify.register(multipart, {
+    limits: {
+      fileSize: config.upload.maxFileSize,
+    },
+  });
+
+  // Register static file serving
+  await fastify.register(fastifyStatic, {
+    root: join(__dirname, '..', 'uploads'),
+    prefix: '/uploads/',
+  });
+
+  // Register rate limiting
+  await fastify.register(rateLimit, {
+    max: 100,
+    timeWindow: '15 minutes',
+  });
+
+  // Register routes
+  await fastify.register(routes, { prefix: '/api' });
+
+  // Error handler
+  fastify.setErrorHandler(errorHandler);
+
+  // 404 handler
+  fastify.setNotFoundHandler((_request, reply) => {
+    reply.status(404).send({
+      success: false,
+      message: 'Route not found',
+      error: 'Not Found',
+    });
+  });
+
+  return fastify;
+};

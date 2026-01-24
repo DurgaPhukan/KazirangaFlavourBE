@@ -1,0 +1,130 @@
+import mongoose, { Schema } from 'mongoose';
+import { nanoid } from 'nanoid';
+import type { IOrder } from '../types/index.js';
+
+const addressSchema = new Schema({
+  name: String,
+  addressLine1: { type: String, required: true },
+  addressLine2: String,
+  city: { type: String, required: true },
+  state: { type: String, required: true },
+  postalCode: { type: String, required: true },
+  country: { type: String, required: true, default: 'India' },
+  type: { type: String, enum: ['home', 'office', 'other'], default: 'home' },
+});
+
+const orderItemSchema = new Schema({
+  productId: {
+    type: String,
+    required: true,
+    ref: 'Product',
+  },
+  vendorId: {
+    type: String,
+    required: true,
+    ref: 'Vendor',
+  },
+  name: {
+    type: String,
+    required: true,
+  },
+  price: {
+    type: Number,
+    required: true,
+    min: 0,
+  },
+  quantity: {
+    type: Number,
+    required: true,
+    min: 1,
+  },
+  image: String,
+});
+
+const orderSchema = new Schema<IOrder>(
+  {
+    orderId: {
+      type: String,
+      default: () => `ORD-${nanoid(10).toUpperCase()}`,
+    },
+    customerId: {
+      type: String,
+      required: true,
+      ref: 'User',
+    },
+    items: {
+      type: [orderItemSchema],
+      required: true,
+      validate: {
+        validator: function (v: any[]) {
+          return v && v.length > 0;
+        },
+        message: 'Order must have at least one item',
+      },
+    },
+    shippingAddress: {
+      type: addressSchema,
+      required: true,
+    },
+    billingAddress: {
+      type: addressSchema,
+      required: true,
+    },
+    paymentMethod: {
+      type: String,
+      enum: ['card', 'upi', 'netbanking', 'wallet', 'cod'],
+      required: true,
+    },
+    paymentStatus: {
+      type: String,
+      enum: ['pending', 'paid', 'failed', 'refunded'],
+      default: 'pending',
+    },
+    orderStatus: {
+      type: String,
+      enum: ['pending', 'confirmed', 'processing', 'shipped', 'delivered', 'cancelled', 'returned'],
+      default: 'pending',
+    },
+    totalAmount: {
+      type: Number,
+      required: true,
+      min: 0,
+    },
+    shippingCost: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    discount: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    taxAmount: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    finalPrice: {
+      type: Number,
+      required: true,
+      min: 0,
+    },
+    notes: String,
+    trackingNumber: String,
+    estimatedDelivery: Date,
+    deliveredAt: Date,
+    cancelledAt: Date,
+  },
+  {
+    timestamps: true,
+  }
+);
+
+// Indexes
+orderSchema.index({ customerId: 1, createdAt: -1 });
+orderSchema.index({ orderId: 1 });
+orderSchema.index({ orderStatus: 1 });
+orderSchema.index({ 'items.vendorId': 1 });
+
+export const Order = mongoose.model<IOrder>('Order', orderSchema);

@@ -1,0 +1,180 @@
+import type { FastifyRequest, FastifyReply } from 'fastify';
+import { User } from '../models/index.js';
+import { registerSchema, loginSchema } from '../utils/validation.js';
+
+export const register = async (request: FastifyRequest, reply: FastifyReply) => {
+  try {
+    const validatedData = registerSchema.parse(request.body);
+
+    // Check if user already exists
+    const existingUser = await User.findOne({ email: validatedData.email });
+    if (existingUser) {
+      return reply.status(400).send({
+        success: false,
+        message: 'User already exists with this email',
+      });
+    }
+
+    // Create new user
+    const user = await User.create(validatedData);
+
+    // Generate JWT token
+    const token = request.server.jwt.sign({
+      id: user._id!.toString(),
+      email: user.email,
+      role: user.role,
+    });
+
+    // Create a plain object for response (Fastify serialization fix)
+    // Use JSON.parse(JSON.stringify()) to ensure complete serialization
+    const userResponse = JSON.parse(JSON.stringify({
+      id: user._id!.toString(),
+      email: user.email,
+      firstName: user.firstName,
+      lastName: user.lastName,
+      role: user.role,
+      phoneNumber: user.phoneNumber,
+      wishlist: user.wishlist || [],
+      isActive: user.isActive,
+      isEmailVerified: user.isEmailVerified,
+      addresses: user.addresses || [],
+      createdAt: user.createdAt,
+      updatedAt: user.updatedAt,
+    }));
+
+    reply.status(201).send({
+      success: true,
+      message: 'User registered successfully',
+      data: {
+        user: userResponse,
+        token,
+      },
+    });
+  } catch (error: any) {
+    if (error.name === 'ZodError') {
+      return reply.status(400).send({
+        success: false,
+        message: 'Validation error',
+        errors: error.errors,
+      });
+    }
+    throw error;
+  }
+};
+
+export const login = async (request: FastifyRequest, reply: FastifyReply) => {
+  try {
+    const validatedData = loginSchema.parse(request.body);
+
+    // Find user
+    const user = await User.findOne({ email: validatedData.email });
+    if (!user) {
+      return reply.status(401).send({
+        success: false,
+        message: 'Invalid email or password',
+      });
+    }
+
+    // Check if user is active
+    if (!user.isActive) {
+      return reply.status(403).send({
+        success: false,
+        message: 'Your account has been deactivated',
+      });
+    }
+
+    // Verify password
+    const isPasswordValid = await user.comparePassword(validatedData.password);
+    
+    if (!isPasswordValid) {
+      return reply.status(401).send({
+        success: false,
+        message: 'Invalid email or password',
+      });
+    }
+
+    // Generate JWT token
+    const token = request.server.jwt.sign({
+      id: user._id!.toString(),
+      email: user.email,
+      role: user.role,
+    });
+
+    // Create a plain object for response (Fastify serialization fix)
+    // Use JSON.parse(JSON.stringify()) to ensure complete serialization
+    const userResponse = JSON.parse(JSON.stringify({
+      id: user._id!.toString(),
+      email: user.email,
+      firstName: user.firstName,
+      lastName: user.lastName,
+      role: user.role,
+      phoneNumber: user.phoneNumber,
+      wishlist: user.wishlist || [],
+      isActive: user.isActive,
+      isEmailVerified: user.isEmailVerified,
+      addresses: user.addresses || [],
+      createdAt: user.createdAt,
+      updatedAt: user.updatedAt,
+    }));
+    
+    reply.send({
+      success: true,
+      message: 'Login successful',
+      data: {
+        user: userResponse,
+        token,
+      },
+    });
+  } catch (error: any) {
+    if (error.name === 'ZodError') {
+      return reply.status(400).send({
+        success: false,
+        message: 'Validation error',
+        errors: error.errors,
+      });
+    }
+    throw error;
+  }
+};
+
+export const getMe = async (request: FastifyRequest, reply: FastifyReply) => {
+  try {
+    const user = await User.findById(request.user.id);
+    
+    if (!user) {
+      return reply.status(404).send({
+        success: false,
+        message: 'User not found',
+      });
+    }
+
+    const userResponse = JSON.parse(JSON.stringify({
+      id: user._id!.toString(),
+      email: user.email,
+      firstName: user.firstName,
+      lastName: user.lastName,
+      role: user.role,
+      phoneNumber: user.phoneNumber,
+      wishlist: user.wishlist || [],
+      isActive: user.isActive,
+      isEmailVerified: user.isEmailVerified,
+      addresses: user.addresses || [],
+      createdAt: user.createdAt,
+      updatedAt: user.updatedAt,
+    }));
+
+    reply.send({
+      success: true,
+      data: { user: userResponse },
+    });
+  } catch (error) {
+    throw error;
+  }
+};
+
+export const logout = async (_request: FastifyRequest, reply: FastifyReply) => {
+  reply.send({
+    success: true,
+    message: 'Logged out successfully',
+  });
+};
