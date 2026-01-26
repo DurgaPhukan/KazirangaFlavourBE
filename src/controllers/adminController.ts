@@ -1,42 +1,124 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
 import { User, Vendor, Product, Order, Category } from '../models/index.js';
+import { notifyOrderStatusUpdate, notifyPaymentStatus, notifyVendorVerification } from '../utils/notificationHelper.js';
 
 // Get admin dashboard stats
 export const getDashboard = async (_req: FastifyRequest, reply: FastifyReply) => {
   try {
+    // Basic stats
     const totalUsers = await User.countDocuments();
     const totalVendors = await Vendor.countDocuments();
     const totalProducts = await Product.countDocuments();
     const totalOrders = await Order.countDocuments();
     const totalCategories = await Category.countDocuments();
 
+    const totalCustomers = await User.countDocuments({ role: 'customer' });
     const pendingVendors = await Vendor.countDocuments({ verificationStatus: 'pending' });
     const activeVendors = await Vendor.countDocuments({ verificationStatus: 'verified', isActive: true });
+    const activeProducts = await Product.countDocuments({ isActive: true });
+    const inactiveProducts = await Product.countDocuments({ isActive: false });
+    const pendingOrders = await Order.countDocuments({ status: 'pending' });
 
+    // Revenue calculation
     const totalRevenue = await Order.aggregate([
-      { $match: { paymentStatus: 'paid' } },
+      { $match: { $or: [{ paymentStatus: 'paid' }, { paymentStatus: 'cod', status: 'delivered' }] } },
       { $group: { _id: null, total: { $sum: '$totalAmount' } } },
     ]);
 
+    // Recent activities (last 10)
     const recentOrders = await Order.find()
-      .populate('userId', 'firstName lastName email')
+      .populate('customerId', 'firstName lastName')
       .sort({ createdAt: -1 })
-      .limit(10);
+      .limit(5)
+      .lean();
+
+    const recentVendors = await Vendor.find()
+      .populate('userId', 'firstName lastName')
+      .sort({ createdAt: -1 })
+      .limit(3)
+      .lean();
+
+    const recentProducts = await Product.find()
+      .populate('vendorId', 'shopName')
+      .sort({ createdAt: -1 })
+      .limit(2)
+      .lean();
+
+    // Build recent activities
+    const activities: any[] = [];
+
+    recentOrders.forEach((order: any) => {
+      activities.push({
+        type: 'order',
+        event: `New order #${order.orderId || order._id.toString().slice(-6)} from ${order.customerId?.firstName || 'User'}`,
+        time: getTimeAgo(order.createdAt),
+        timestamp: order.createdAt,
+      });
+    });
+
+    recentVendors.forEach((vendor: any) => {
+      activities.push({
+        type: 'vendor',
+        event: `${vendor.userId?.firstName || 'Vendor'} applied for vendor verification`,
+        time: getTimeAgo(vendor.createdAt),
+        timestamp: vendor.createdAt,
+      });
+    });
+
+    recentProducts.forEach((product: any) => {
+      activities.push({
+        type: 'product',
+        event: `New product "${product.name}" added by ${product.vendorId?.shopName || 'Vendor'}`,
+        time: getTimeAgo(product.createdAt),
+        timestamp: product.createdAt,
+      });
+    });
+
+    // Sort activities by timestamp and take top 10
+    const recentActivities = activities
+      .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
+      .slice(0, 10)
+      .map(({ timestamp, ...activity }) => activity);
+
+    // Pending actions
+    const pendingActions = [
+      {
+        title: 'Pending Vendors',
+        count: pendingVendors,
+        link: '/admin/vendor-verification',
+        color: 'warning',
+      },
+      {
+        title: 'Inactive Products',
+        count: inactiveProducts,
+        link: '/admin/products',
+        color: 'info',
+      },
+      {
+        title: 'Pending Orders',
+        count: pendingOrders,
+        link: '/admin/orders',
+        color: 'error',
+      },
+    ];
 
     reply.send({
       success: true,
       data: {
         stats: {
           totalUsers,
+          totalCustomers,
           totalVendors,
-          totalProducts,
-          totalOrders,
-          totalCategories,
-          pendingVendors,
           activeVendors,
+          totalProducts,
+          activeProducts,
+          totalOrders,
+          pendingOrders,
+          totalCategories,
           totalRevenue: totalRevenue[0]?.total || 0,
         },
-        recentOrders,
+        recentActivities,
+        pendingActions,
       },
     });
   } catch (error) {
@@ -47,6 +129,28 @@ export const getDashboard = async (_req: FastifyRequest, reply: FastifyReply) =>
     });
   }
 };
+
+// Helper function to get time ago
+function getTimeAgo(date: Date): string {
+  const seconds = Math.floor((new Date().getTime() - new Date(date).getTime()) / 1000);
+  
+  let interval = seconds / 31536000;
+  if (interval > 1) return Math.floor(interval) + ' years ago';
+  
+  interval = seconds / 2592000;
+  if (interval > 1) return Math.floor(interval) + ' months ago';
+  
+  interval = seconds / 86400;
+  if (interval > 1) return Math.floor(interval) + ' days ago';
+  
+  interval = seconds / 3600;
+  if (interval > 1) return Math.floor(interval) + ' hours ago';
+  
+  interval = seconds / 60;
+  if (interval > 1) return Math.floor(interval) + ' minutes ago';
+  
+  return 'Just now';
+}
 
 // Get all users
 export const getAllUsers = async (req: FastifyRequest, reply: FastifyReply) => {
@@ -147,15 +251,8 @@ export const verifyVendor = async (req: FastifyRequest, reply: FastifyReply) => 
       rejectionReason?: string;
     };
 
-    const vendor = await Vendor.findByIdAndUpdate(
-      id,
-      {
-        verificationStatus: status,
-        rejectionReason: status === 'rejected' ? rejectionReason : undefined,
-      },
-      { new: true }
-    ).populate('userId', 'firstName lastName email');
-
+    const vendor = await Vendor.findById(id);
+    
     if (!vendor) {
       return reply.status(404).send({
         success: false,
@@ -163,10 +260,36 @@ export const verifyVendor = async (req: FastifyRequest, reply: FastifyReply) => 
       });
     }
 
+    // Update vendor verification status
+    vendor.verificationStatus = status === 'verified' ? 'approved' : 'rejected';
+    vendor.isVerified = status === 'verified';
+    if (status === 'rejected' && rejectionReason) {
+      vendor.rejectionReason = rejectionReason;
+    }
+    await vendor.save();
+
+    // Update user account active status
+    await User.findByIdAndUpdate(vendor.userId, {
+      isActive: status === 'verified',
+    });
+
+    // Send notification to vendor
+    try {
+      await notifyVendorVerification(
+        vendor.userId.toString(),
+        status === 'verified' ? 'approved' : 'rejected',
+        rejectionReason
+      );
+    } catch (error) {
+      console.error('Error sending vendor verification notification:', error);
+    }
+
+    const populatedVendor = await Vendor.findById(id).populate('userId', 'firstName lastName email');
+
     reply.send({
       success: true,
       message: `Vendor ${status} successfully`,
-      data: { vendor },
+      data: { vendor: populatedVendor },
     });
   } catch (error) {
     reply.status(500).send({
@@ -180,15 +303,15 @@ export const verifyVendor = async (req: FastifyRequest, reply: FastifyReply) => 
 // Get all products
 export const getAllProducts = async (req: FastifyRequest, reply: FastifyReply) => {
   try {
-    const { page = 1, limit = 20, categoryId, search } = req.query as {
+    const { page = 1, limit = 20, category, search } = req.query as {
       page?: number;
       limit?: number;
-      categoryId?: string;
+      category?: string;
       search?: string;
     };
 
     const filter: any = {};
-    if (categoryId) filter.categoryId = categoryId;
+    if (category) filter.category = category;
     if (search) {
       filter.$or = [
         { name: { $regex: search, $options: 'i' } },
@@ -197,8 +320,7 @@ export const getAllProducts = async (req: FastifyRequest, reply: FastifyReply) =
     }
 
     const products = await Product.find(filter)
-      .populate('categoryId')
-      .populate('vendorId')
+      .populate('vendorId', 'shopName shopLogo rating')
       .sort({ createdAt: -1 })
       .skip((Number(page) - 1) * Number(limit))
       .limit(Number(limit));
@@ -271,7 +393,7 @@ export const getAllOrders = async (req: FastifyRequest, reply: FastifyReply) => 
     if (paymentStatus) filter.paymentStatus = paymentStatus;
 
     const orders = await Order.find(filter)
-      .populate('userId', 'firstName lastName email')
+      .populate('customerId', 'firstName lastName email')
       .sort({ createdAt: -1 })
       .skip((Number(page) - 1) * Number(limit))
       .limit(Number(limit));
@@ -310,7 +432,6 @@ export const getAnalytics = async (_req: FastifyRequest, reply: FastifyReply) =>
       {
         $match: {
           createdAt: { $gte: sixMonthsAgo },
-          paymentStatus: 'paid',
         },
       },
       {
@@ -327,7 +448,7 @@ export const getAnalytics = async (_req: FastifyRequest, reply: FastifyReply) =>
     const topProducts = await Product.find()
       .sort({ soldCount: -1 })
       .limit(10)
-      .populate('categoryId');
+      .populate('category');
 
     // Orders by status
     const ordersByStatus = await Order.aggregate([
@@ -363,6 +484,177 @@ export const getAnalytics = async (_req: FastifyRequest, reply: FastifyReply) =>
     reply.status(500).send({
       success: false,
       message: 'Failed to fetch analytics',
+      error: error instanceof Error ? error.message : 'Unknown error',
+    });
+  }
+};
+
+// Update user
+export const updateUser = async (req: FastifyRequest, reply: FastifyReply) => {
+  try {
+    const { id } = req.params as { id: string };
+    const updateData = req.body as any;
+
+    const user = await User.findByIdAndUpdate(
+      id,
+      updateData,
+      { new: true, runValidators: true }
+    );
+
+    if (!user) {
+      return reply.status(404).send({
+        success: false,
+        message: 'User not found',
+      });
+    }
+
+    reply.send({
+      success: true,
+      message: 'User updated successfully',
+      data: { user },
+    });
+  } catch (error) {
+    reply.status(500).send({
+      success: false,
+      message: 'Failed to update user',
+      error: error instanceof Error ? error.message : 'Unknown error',
+    });
+  }
+};
+
+// Update order status
+export const updateOrderStatus = async (req: FastifyRequest, reply: FastifyReply) => {
+  try {
+    const { id } = req.params as { id: string };
+    const { status, paymentStatus } = req.body as {
+      status?: 'pending' | 'confirmed' | 'processing' | 'shipped' | 'out_for_delivery' | 'delivered' | 'cancelled' | 'returned';
+      paymentStatus?: 'pending' | 'processing' | 'paid' | 'failed' | 'refunded' | 'cod';
+    };
+
+    const order = await Order.findById(id);
+    if (!order) {
+      return reply.status(404).send({
+        success: false,
+        message: 'Order not found',
+      });
+    }
+
+    const oldStatus = order.status;
+    const oldPaymentStatus = order.paymentStatus;
+
+    if (status) order.status = status;
+    if (paymentStatus) order.paymentStatus = paymentStatus;
+    
+    await order.save();
+
+    const updatedOrder = await Order.findById(id)
+      .populate('customerId', 'firstName lastName email');
+
+    // Send notifications for status changes
+    if (status && status !== oldStatus && updatedOrder) {
+      try {
+        await notifyOrderStatusUpdate(
+          (updatedOrder.customerId as any)._id.toString(),
+          updatedOrder._id.toString(),
+          updatedOrder.orderId || updatedOrder._id.toString().slice(-8),
+          status
+        );
+      } catch (error) {
+        console.error('Error sending order status notification:', error);
+      }
+    }
+
+    // Send notifications for payment status changes
+    if (paymentStatus && paymentStatus !== oldPaymentStatus && updatedOrder) {
+      try {
+        await notifyPaymentStatus(
+          (updatedOrder.customerId as any)._id.toString(),
+          updatedOrder._id.toString(),
+          updatedOrder.orderId || updatedOrder._id.toString().slice(-8),
+          paymentStatus,
+          updatedOrder.totalAmount
+        );
+      } catch (error) {
+        console.error('Error sending payment status notification:', error);
+      }
+    }
+
+    reply.send({
+      success: true,
+      message: 'Order updated successfully',
+      data: { order: updatedOrder },
+    });
+  } catch (error) {
+    reply.status(500).send({
+      success: false,
+      message: 'Failed to update order',
+      error: error instanceof Error ? error.message : 'Unknown error',
+    });
+  }
+};
+
+// Get order details
+export const getOrderDetails = async (req: FastifyRequest, reply: FastifyReply) => {
+  try {
+    const { id } = req.params as { id: string };
+
+    const order = await Order.findById(id)
+      .populate('customerId', 'firstName lastName email phone')
+      .populate('items.vendorId', 'shopName contactNumber')
+      .populate('items.productId', 'name images');
+
+    if (!order) {
+      return reply.status(404).send({
+        success: false,
+        message: 'Order not found',
+      });
+    }
+
+    reply.send({
+      success: true,
+      data: { order },
+    });
+  } catch (error) {
+    reply.status(500).send({
+      success: false,
+      message: 'Failed to fetch order details',
+      error: error instanceof Error ? error.message : 'Unknown error',
+    });
+  }
+};
+
+// Delete user
+export const deleteUser = async (req: FastifyRequest, reply: FastifyReply) => {
+  try {
+    const { id } = req.params as { id: string };
+
+    const user = await User.findById(id);
+    
+    if (!user) {
+      return reply.status(404).send({
+        success: false,
+        message: 'User not found',
+      });
+    }
+
+    // Prevent deleting admin users
+    if (user.role === 'admin') {
+      return reply.status(403).send({
+        success: false,
+        message: 'Cannot delete admin users',
+      });
+    }
+
+    await User.findByIdAndDelete(id);
+
+    reply.send({
+      success: true,
+      message: 'User deleted successfully',
+    });
+  } catch (error) {
+    reply.status(500).send({
+      success: false,
+      message: 'Failed to delete user',
       error: error instanceof Error ? error.message : 'Unknown error',
     });
   }

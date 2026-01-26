@@ -42,22 +42,6 @@ export default async function orderRoutes(fastify: FastifyInstance) {
           notes: { type: 'string' },
         },
       },
-      response: {
-        201: {
-          description: 'Order created successfully',
-          type: 'object',
-          properties: {
-            success: { type: 'boolean' },
-            message: { type: 'string' },
-            data: { 
-              type: 'object',
-              properties: {
-                order: { type: 'object' }
-              }
-            },
-          },
-        },
-      },
     },
   }, createOrder);
 
@@ -74,22 +58,6 @@ export default async function orderRoutes(fastify: FastifyInstance) {
           limit: { type: 'integer', minimum: 1, maximum: 100 },
         },
       },
-      response: {
-        200: {
-          description: 'Orders retrieved',
-          type: 'object',
-          properties: {
-            success: { type: 'boolean' },
-            data: { 
-              type: 'object',
-              properties: {
-                orders: { type: 'array', items: { type: 'object' } },
-                pagination: { type: 'object' }
-              }
-            },
-          },
-        },
-      },
     },
   }, getOrders);
 
@@ -104,29 +72,6 @@ export default async function orderRoutes(fastify: FastifyInstance) {
         required: ['id'],
         properties: {
           id: { type: 'string', description: 'Order ID' },
-        },
-      },
-      response: {
-        200: {
-          description: 'Order details',
-          type: 'object',
-          properties: {
-            success: { type: 'boolean' },
-            data: { 
-              type: 'object',
-              properties: {
-                order: { type: 'object' }
-              }
-            },
-          },
-        },
-        404: {
-          description: 'Order not found',
-          type: 'object',
-          properties: {
-            success: { type: 'boolean' },
-            message: { type: 'string' },
-          },
         },
       },
     },
@@ -156,22 +101,6 @@ export default async function orderRoutes(fastify: FastifyInstance) {
             enum: ['pending', 'confirmed', 'processing', 'shipped', 'delivered', 'cancelled', 'returned'],
           },
           trackingNumber: { type: 'string' },
-        },
-      },
-      response: {
-        200: {
-          description: 'Order status updated',
-          type: 'object',
-          properties: {
-            success: { type: 'boolean' },
-            message: { type: 'string' },
-            data: { 
-              type: 'object',
-              properties: {
-                order: { type: 'object' }
-              }
-            },
-          },
         },
       },
     },

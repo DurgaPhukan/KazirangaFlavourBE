@@ -1,5 +1,5 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
-import { User } from '../models/index.js';
+import { User, Vendor } from '../models/index.js';
 import { registerSchema, loginSchema } from '../utils/validation.js';
 
 export const register = async (request: FastifyRequest, reply: FastifyReply) => {
@@ -15,8 +15,25 @@ export const register = async (request: FastifyRequest, reply: FastifyReply) => 
       });
     }
 
-    // Create new user
-    const user = await User.create(validatedData);
+    // Create new user (vendors start as inactive until verified)
+    const userData = {
+      ...validatedData,
+      isActive: validatedData.role === 'vendor' ? false : true,
+    };
+    const user = await User.create(userData);
+
+    // If user is a vendor, create vendor profile with unverified status
+    if (user.role === 'vendor') {
+      await Vendor.create({
+        userId: user._id!.toString(),
+        shopName: `${user.firstName} ${user.lastName}'s Shop`,
+        shopDescription: 'New vendor - pending verification',
+        isVerified: false,
+        verificationStatus: 'pending',
+        rating: 0,
+        totalReviews: 0,
+      });
+    }
 
     // Generate JWT token
     const token = request.server.jwt.sign({
@@ -77,9 +94,13 @@ export const login = async (request: FastifyRequest, reply: FastifyReply) => {
 
     // Check if user is active
     if (!user.isActive) {
+      const message = user.role === 'vendor' 
+        ? 'Your vendor account is pending admin verification. Please wait for approval.'
+        : 'Your account has been deactivated';
+      
       return reply.status(403).send({
         success: false,
-        message: 'Your account has been deactivated',
+        message,
       });
     }
 

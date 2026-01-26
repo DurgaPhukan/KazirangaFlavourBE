@@ -16,15 +16,15 @@ const vendorSchema = new Schema<IVendor>(
     },
     shopDescription: {
       type: String,
-      required: true,
+      default: '',
     },
     shopImage: String,
     shopLogo: String,
     bankDetails: {
-      accountHolderName: { type: String, required: true },
-      accountNumber: { type: String, required: true },
-      bankName: { type: String, required: true },
-      ifscCode: { type: String, required: true },
+      accountHolderName: String,
+      accountNumber: String,
+      bankName: String,
+      ifscCode: String,
     },
     isVerified: {
       type: Boolean,
@@ -34,6 +34,10 @@ const vendorSchema = new Schema<IVendor>(
       type: String,
       enum: ['pending', 'approved', 'rejected'],
       default: 'pending',
+    },
+    rejectionReason: {
+      type: String,
+      default: '',
     },
     verificationDocuments: [String],
     rating: {

@@ -1,5 +1,5 @@
 ﻿import type { FastifyRequest, FastifyReply } from 'fastify';
-import { Product } from '../models/index.js';
+import { Product, Vendor } from '../models/index.js';
 import { createProductSchema, updateProductSchema, productQuerySchema } from '../utils/validation.js';
 import { getPaginationParams, buildPaginatedResponse, calculateDiscountPercent } from '../utils/helpers.js';
 
@@ -98,6 +98,15 @@ export const createProduct = async (request: FastifyRequest, reply: FastifyReply
   try {
     const validatedData = createProductSchema.parse(request.body);
 
+    // Get vendor by userId
+    const vendor = await Vendor.findOne({ userId: request.user.id });
+    if (!vendor) {
+      return reply.status(404).send({
+        success: false,
+        message: 'Vendor profile not found',
+      });
+    }
+
     // Calculate discount percent if discountPrice is provided
     if (validatedData.discountPrice) {
       validatedData.discountPercent = calculateDiscountPercent(
@@ -108,7 +117,7 @@ export const createProduct = async (request: FastifyRequest, reply: FastifyReply
 
     const product = await Product.create({
       ...validatedData,
-      vendorId: request.user.id,
+      vendorId: vendor._id,
     });
 
     reply.status(201).send({
@@ -145,11 +154,14 @@ export const updateProduct = async (
     }
 
     // Check ownership (vendor can only update their own products)
-    if (request.user.role === 'vendor' && product.vendorId.toString() !== request.user.id) {
-      return reply.status(403).send({
-        success: false,
-        message: 'You do not have permission to update this product',
-      });
+    if (request.user.role === 'vendor') {
+      const vendor = await Vendor.findOne({ userId: request.user.id });
+      if (!vendor || product.vendorId.toString() !== vendor._id.toString()) {
+        return reply.status(403).send({
+          success: false,
+          message: 'You do not have permission to update this product',
+        });
+      }
     }
 
     // Calculate discount percent if needed
@@ -197,12 +209,15 @@ export const deleteProduct = async (
       });
     }
 
-    // Check ownership
-    if (request.user.role === 'vendor' && product.vendorId.toString() !== request.user.id) {
-      return reply.status(403).send({
-        success: false,
-        message: 'You do not have permission to delete this product',
-      });
+    // Check ownership (vendor can only delete their own products)
+    if (request.user.role === 'vendor') {
+      const vendor = await Vendor.findOne({ userId: request.user.id });
+      if (!vendor || product.vendorId.toString() !== vendor._id.toString()) {
+        return reply.status(403).send({
+          success: false,
+          message: 'You do not have permission to delete this product',
+        });
+      }
     }
 
     // Soft delete by setting isActive to false

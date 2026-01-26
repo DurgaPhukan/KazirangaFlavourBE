@@ -1,7 +1,8 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
-import { Order, Product, Cart } from '../models/index.js';
+import { Order, Product, Cart, Vendor } from '../models/index.js';
 import { createOrderSchema, updateOrderStatusSchema } from '../utils/validation.js';
-import { getPaginationParams, buildPaginatedResponse } from '../utils/helpers.js';
+import { getPaginationParams } from '../utils/helpers.js';
+import { notifyNewOrder, notifyOrderStatusUpdate, createNotification, notifyLowStock } from '../utils/notificationHelper.js';
 
 export const createOrder = async (request: FastifyRequest, reply: FastifyReply) => {
   try {
@@ -61,15 +62,36 @@ export const createOrder = async (request: FastifyRequest, reply: FastifyReply) 
       taxAmount,
       finalPrice,
       notes: validatedData.notes,
-      paymentStatus: validatedData.paymentMethod === 'cod' ? 'pending' : 'paid',
-      orderStatus: 'pending',
+      // Payment status: COD stays as 'cod', online payments are 'processing' until confirmed
+      paymentStatus: validatedData.paymentMethod === 'cod' ? 'cod' : 'processing',
+      // Order status: COD orders are confirmed immediately, online payments wait for payment confirmation
+      status: validatedData.paymentMethod === 'cod' ? 'confirmed' : 'pending',
     });
 
-    // Update product stock
+    // Update product stock and check for low stock
     for (const item of validatedData.items) {
-      await Product.findByIdAndUpdate(item.productId, {
-        $inc: { stock: -item.quantity },
-      });
+      const product = await Product.findByIdAndUpdate(
+        item.productId,
+        { $inc: { stock: -item.quantity } },
+        { new: true }
+      );
+      
+      // Notify vendor if stock is low (below 10 units)
+      if (product && product.stock <= 10 && product.stock > 0) {
+        try {
+          const vendor = await Vendor.findById(product.vendorId);
+          if (vendor) {
+            await notifyLowStock(
+              vendor.userId.toString(),
+              product._id.toString(),
+              product.name,
+              product.stock
+            );
+          }
+        } catch (notifError) {
+          console.error('Failed to send low stock notification:', notifError);
+        }
+      }
     }
 
     // Clear cart
@@ -77,6 +99,45 @@ export const createOrder = async (request: FastifyRequest, reply: FastifyReply) 
       { userId: request.user.id },
       { items: [], totalPrice: 0 }
     );
+
+    // Send notifications
+    try {
+      console.log('🔔 Sending order creation notifications...');
+      
+      // Notify customer about order confirmation
+      await createNotification({
+        userId: request.user.id,
+        type: 'order',
+        title: 'Order Placed Successfully',
+        message: `Your order #${order.orderId} has been placed successfully. Total: ₹${finalPrice.toFixed(2)}`,
+        data: { orderId: order._id.toString() },
+        actionUrl: `/orders/${order._id}`,
+        priority: 'high',
+      });
+      console.log('✅ Customer notification sent');
+
+      // Notify all vendors who have items in this order
+      const vendorIds = [...new Set(orderItems.map(item => item.vendorId.toString()))];
+      console.log('📦 Notifying vendors:', vendorIds);
+      
+      for (const vendorId of vendorIds) {
+        const vendor = await Vendor.findById(vendorId);
+        if (vendor) {
+          console.log('Vendor found:', { vendorId, userId: vendor.userId });
+          await notifyNewOrder(
+            vendor.userId.toString(),
+            order._id.toString(),
+            order.orderId
+          );
+        } else {
+          console.warn('⚠️ Vendor not found:', vendorId);
+        }
+      }
+      console.log('✅ All order notifications sent');
+    } catch (notifError) {
+      console.error('❌ Failed to send order notifications:', notifError);
+      // Don't fail the order creation if notification fails
+    }
 
     reply.status(201).send({
       success: true,
@@ -108,27 +169,58 @@ export const getOrders = async (request: FastifyRequest, reply: FastifyReply) =>
 
     const filter: any = { customerId: request.user.id };
 
-    const [orders, total] = await Promise.all([
-      Order.find(filter)
-        .sort(sort)
-        .skip(skip)
-        .limit(limit)
-        .populate('items.productId', 'name images')
-        .lean(),
-      Order.countDocuments(filter),
-    ]);
+    const orders = await Order.find(filter)
+      .sort(sort)
+      .skip(skip)
+      .limit(limit)
+      .populate('items.productId', 'name images price')
+      .populate('items.vendorId', 'shopName')
+      .lean()
+      .exec();
 
-    const paginatedResponse = buildPaginatedResponse(orders, total, query.page || 1, limit);
-    
-    reply.send({
+    const total = await Order.countDocuments(filter);
+
+    // Explicitly map to ensure all fields are included
+    const plainOrders = orders.map((order: any) => ({
+      _id: order._id?.toString(),
+      orderId: order.orderId,
+      customerId: order.customerId,
+      items: order.items?.map((item: any) => ({
+        productId: item.productId,
+        vendorId: item.vendorId,
+        name: item.name,
+        price: item.price,
+        quantity: item.quantity,
+        image: item.image,
+      })) || [],
+      shippingAddress: order.shippingAddress,
+      billingAddress: order.billingAddress,
+      paymentMethod: order.paymentMethod,
+      paymentStatus: order.paymentStatus,
+      status: order.status,
+      totalAmount: order.totalAmount,
+      createdAt: order.createdAt,
+      updatedAt: order.updatedAt,
+    }));
+
+    return reply.send({
       success: true,
       data: {
-        orders: paginatedResponse.data,
-        pagination: paginatedResponse.pagination
+        orders: plainOrders,
+        pagination: {
+          total,
+          page: query.page || 1,
+          limit,
+          totalPages: Math.ceil(total / limit),
+        }
       }
     });
   } catch (error) {
-    throw error;
+    return reply.status(500).send({
+      success: false,
+      message: 'Failed to fetch orders',
+      error: error instanceof Error ? error.message : 'Unknown error',
+    });
   }
 };
 
@@ -138,7 +230,8 @@ export const getOrderById = async (
 ) => {
   try {
     const order = await Order.findById(request.params.id)
-      .populate('items.productId', 'name images')
+      .populate('items.productId', 'name images price')
+      .populate('items.vendorId', 'shopName')
       .populate('customerId', 'firstName lastName email phoneNumber')
       .lean();
 
@@ -150,11 +243,17 @@ export const getOrderById = async (
     }
 
     // Check if user has permission to view this order
-    if (request.user.role === 'customer' && order.customerId.toString() !== request.user.id) {
-      return reply.status(403).send({
-        success: false,
-        message: 'You do not have permission to view this order',
-      });
+    if (request.user.role === 'customer') {
+      const orderCustomerId = typeof order.customerId === 'object' && order.customerId !== null
+        ? (order.customerId as any)._id?.toString() || (order.customerId as any).toString()
+        : order.customerId.toString();
+      
+      if (orderCustomerId !== request.user.id) {
+        return reply.status(403).send({
+          success: false,
+          message: 'You do not have permission to view this order',
+        });
+      }
     }
 
     reply.send({
@@ -181,8 +280,10 @@ export const updateOrderStatus = async (
       });
     }
 
+    const oldStatus = order.status;
+
     // Update order status
-    order.orderStatus = validatedData.status;
+    order.status = validatedData.status;
     if (validatedData.trackingNumber) {
       order.trackingNumber = validatedData.trackingNumber;
     }
@@ -202,6 +303,26 @@ export const updateOrderStatus = async (
     }
 
     await order.save();
+
+    // Send notification to customer about status change
+    if (oldStatus !== validatedData.status) {
+      try {
+        console.log('🔔 Sending order status notification:', {
+          customerId: order.customerId,
+          orderId: order._id,
+          status: validatedData.status
+        });
+        await notifyOrderStatusUpdate(
+          order.customerId.toString(),
+          order._id.toString(),
+          order.orderId,
+          validatedData.status
+        );
+        console.log('✅ Order status notification sent');
+      } catch (notifError) {
+        console.error('❌ Failed to send order status notification:', notifError);
+      }
+    }
 
     reply.send({
       success: true,

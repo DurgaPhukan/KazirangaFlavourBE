@@ -7,6 +7,7 @@ import userRoutes from './userRoutes.js';
 import categoryRoutes from './categoryRoutes.js';
 import vendorRoutes from './vendorRoutes.js';
 import adminRoutes from './adminRoutes.js';
+import notificationRoutes from './notificationRoutes.js';
 
 export default async function routes(fastify: FastifyInstance) {
   // Health check
@@ -42,4 +43,5 @@ export default async function routes(fastify: FastifyInstance) {
   fastify.register(categoryRoutes, { prefix: '/categories' });
   fastify.register(vendorRoutes, { prefix: '/vendor' });
   fastify.register(adminRoutes, { prefix: '/admin' });
+  fastify.register(notificationRoutes, { prefix: '/notifications' });
 }

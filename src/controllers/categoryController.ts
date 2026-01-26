@@ -12,7 +12,7 @@ export const getAllCategories = async (_req: FastifyRequest, reply: FastifyReply
         // If category already has an image, use it; otherwise get from top product
         if (!category.image) {
           const topProduct = await Product.findOne({
-            category: category.name,
+            category: category._id,
             isActive: true,
           })
             .sort({ reviewCount: -1, rating: -1 }) // Most reviewed and highest rated

@@ -97,7 +97,7 @@ export const buildApp = async () => {
 
   // Register rate limiting
   await fastify.register(rateLimit, {
-    max: 100,
+    max: 1000, // Increased for development/testing
     timeWindow: '15 minutes',
   });
 

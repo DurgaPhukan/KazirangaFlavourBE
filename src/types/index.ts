@@ -48,6 +48,7 @@ export interface IVendor {
   };
   isVerified: boolean;
   verificationStatus: 'pending' | 'approved' | 'rejected';
+  rejectionReason?: string;
   verificationDocuments?: string[];
   rating: number;
   totalReviews: number;
@@ -64,7 +65,7 @@ export interface IProduct {
   price: number;
   discountPrice?: number;
   discountPercent?: number;
-  category: string;
+  category: Types.ObjectId | string;
   subcategory?: string;
   images: string[];
   weight?: string;
@@ -102,8 +103,8 @@ export interface IOrder {
   shippingAddress: IAddress;
   billingAddress: IAddress;
   paymentMethod: 'card' | 'upi' | 'netbanking' | 'wallet' | 'cod';
-  paymentStatus: 'pending' | 'paid' | 'failed' | 'refunded';
-  orderStatus: 'pending' | 'confirmed' | 'processing' | 'shipped' | 'delivered' | 'cancelled' | 'returned';
+  paymentStatus: 'pending' | 'processing' | 'paid' | 'failed' | 'refunded' | 'cod';
+  status: 'pending' | 'confirmed' | 'processing' | 'shipped' | 'out_for_delivery' | 'delivered' | 'cancelled' | 'returned';
   totalAmount: number;
   shippingCost: number;
   discount: number;

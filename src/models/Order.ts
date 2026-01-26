@@ -15,12 +15,12 @@ const addressSchema = new Schema({
 
 const orderItemSchema = new Schema({
   productId: {
-    type: String,
+    type: Schema.Types.ObjectId,
     required: true,
     ref: 'Product',
   },
   vendorId: {
-    type: String,
+    type: Schema.Types.ObjectId,
     required: true,
     ref: 'Vendor',
   },
@@ -77,12 +77,12 @@ const orderSchema = new Schema<IOrder>(
     },
     paymentStatus: {
       type: String,
-      enum: ['pending', 'paid', 'failed', 'refunded'],
+      enum: ['pending', 'processing', 'paid', 'failed', 'refunded', 'cod'],
       default: 'pending',
     },
-    orderStatus: {
+    status: {
       type: String,
-      enum: ['pending', 'confirmed', 'processing', 'shipped', 'delivered', 'cancelled', 'returned'],
+      enum: ['pending', 'confirmed', 'processing', 'shipped', 'out_for_delivery', 'delivered', 'cancelled', 'returned'],
       default: 'pending',
     },
     totalAmount: {
@@ -124,7 +124,7 @@ const orderSchema = new Schema<IOrder>(
 // Indexes
 orderSchema.index({ customerId: 1, createdAt: -1 });
 orderSchema.index({ orderId: 1 });
-orderSchema.index({ orderStatus: 1 });
+orderSchema.index({ status: 1 });
 orderSchema.index({ 'items.vendorId': 1 });
 
 export const Order = mongoose.model<IOrder>('Order', orderSchema);

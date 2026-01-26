@@ -3,11 +3,15 @@ import { authenticate, requireAdmin } from '../middleware/auth.js';
 import {
   getDashboard,
   getAllUsers,
+  updateUser,
+  deleteUser,
   getAllVendors,
   verifyVendor,
   getAllProducts,
   toggleProductStatus,
   getAllOrders,
+  updateOrderStatus,
+  getOrderDetails,
   getAnalytics,
 } from '../controllers/adminController.js';
 
@@ -32,7 +36,18 @@ export default async function adminRoutes(fastify: FastifyInstance) {
             data: { 
               type: 'object',
               properties: {
-                stats: { type: 'object' }
+                stats: { 
+                  type: 'object',
+                  additionalProperties: true
+                },
+                recentActivities: {
+                  type: 'array',
+                  items: { type: 'object', additionalProperties: true }
+                },
+                pendingActions: {
+                  type: 'array',
+                  items: { type: 'object', additionalProperties: true }
+                }
               }
             },
           },
@@ -76,6 +91,71 @@ export default async function adminRoutes(fastify: FastifyInstance) {
     },
   }, getAllUsers);
 
+  fastify.put('/users/:id', {
+    schema: {
+      tags: ['Admin'],
+      summary: 'Update user',
+      description: 'Update user details (Admin only)',
+      security: [{ bearerAuth: [] }],
+      params: {
+        type: 'object',
+        required: ['id'],
+        properties: {
+          id: { type: 'string', description: 'User ID' },
+        },
+      },
+      body: {
+        type: 'object',
+        properties: {
+          isActive: { type: 'boolean' },
+          role: { type: 'string', enum: ['customer', 'vendor', 'admin'] },
+        },
+      },
+      response: {
+        200: {
+          description: 'User updated successfully',
+          type: 'object',
+          properties: {
+            success: { type: 'boolean' },
+            message: { type: 'string' },
+            data: { 
+              type: 'object',
+              properties: {
+                user: { type: 'object' }
+              }
+            },
+          },
+        },
+      },
+    },
+  }, updateUser);
+
+  fastify.delete('/users/:id', {
+    schema: {
+      tags: ['Admin'],
+      summary: 'Delete user',
+      description: 'Delete a user (Admin only, cannot delete admin users)',
+      security: [{ bearerAuth: [] }],
+      params: {
+        type: 'object',
+        required: ['id'],
+        properties: {
+          id: { type: 'string', description: 'User ID' },
+        },
+      },
+      response: {
+        200: {
+          description: 'User deleted successfully',
+          type: 'object',
+          properties: {
+            success: { type: 'boolean' },
+            message: { type: 'string' },
+          },
+        },
+      },
+    },
+  }, deleteUser);
+
   // Vendors
   fastify.get('/vendors', {
     schema: {
@@ -100,8 +180,14 @@ export default async function adminRoutes(fastify: FastifyInstance) {
             data: { 
               type: 'object',
               properties: {
-                vendors: { type: 'array' },
-                pagination: { type: 'object' }
+                vendors: { 
+                  type: 'array',
+                  items: { type: 'object', additionalProperties: true }
+                },
+                pagination: { 
+                  type: 'object',
+                  additionalProperties: true
+                }
               }
             },
           },
@@ -252,6 +338,53 @@ export default async function adminRoutes(fastify: FastifyInstance) {
     },
   }, getAllOrders);
 
+  // Get order details
+  fastify.get('/orders/:id', {
+    schema: {
+      tags: ['Admin'],
+      summary: 'Get order details',
+      description: 'Retrieve detailed information about a specific order',
+      security: [{ bearerAuth: [] }],
+      params: {
+        type: 'object',
+        required: ['id'],
+        properties: {
+          id: { type: 'string', description: 'Order ID' },
+        },
+      },
+    },
+  }, getOrderDetails);
+
+  // Update order status
+  fastify.put('/orders/:id', {
+    schema: {
+      tags: ['Admin'],
+      summary: 'Update order status',
+      description: 'Update order status or payment status',
+      security: [{ bearerAuth: [] }],
+      params: {
+        type: 'object',
+        required: ['id'],
+        properties: {
+          id: { type: 'string', description: 'Order ID' },
+        },
+      },
+      body: {
+        type: 'object',
+        properties: {
+          status: { 
+            type: 'string',
+            enum: ['pending', 'confirmed', 'processing', 'shipped', 'out_for_delivery', 'delivered', 'cancelled', 'returned']
+          },
+          paymentStatus: {
+            type: 'string',
+            enum: ['pending', 'processing', 'paid', 'failed', 'refunded', 'cod']
+          },
+        },
+      },
+    },
+  }, updateOrderStatus);
+
   // Analytics
   fastify.get('/analytics', {
     schema: {
@@ -268,7 +401,22 @@ export default async function adminRoutes(fastify: FastifyInstance) {
             data: { 
               type: 'object',
               properties: {
-                analytics: { type: 'object' }
+                revenueByMonth: {
+                  type: 'array',
+                  items: { type: 'object', additionalProperties: true }
+                },
+                topProducts: {
+                  type: 'array',
+                  items: { type: 'object', additionalProperties: true }
+                },
+                ordersByStatus: {
+                  type: 'array',
+                  items: { type: 'object', additionalProperties: true }
+                },
+                userGrowth: {
+                  type: 'array',
+                  items: { type: 'object', additionalProperties: true }
+                }
               }
             },
           },

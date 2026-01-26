@@ -4,9 +4,12 @@ import {
   getDashboard,
   getVendorProducts,
   getVendorOrders,
+  getOrderForEdit,
+  updateOrderStatus,
   updateVendorProfile,
   getAnalytics,
   updateInventory,
+  getEarnings,
 } from '../controllers/vendorController.js';
 
 export default async function vendorRoutes(fastify: FastifyInstance) {
@@ -15,31 +18,7 @@ export default async function vendorRoutes(fastify: FastifyInstance) {
   fastify.addHook('onRequest', requireVendor);
 
   // Dashboard
-  fastify.get('/dashboard', {
-    schema: {
-      tags: ['Vendor'],
-      summary: 'Get vendor dashboard',
-      description: 'Retrieve vendor dashboard with stats',
-      security: [{ bearerAuth: [] }],
-      response: {
-        200: {
-          description: 'Dashboard retrieved successfully',
-          type: 'object',
-          properties: {
-            success: { type: 'boolean' },
-            data: { 
-              type: 'object',
-              properties: {
-                stats: { type: 'object' },
-                recentOrders: { type: 'array' },
-                lowStock: { type: 'array' }
-              }
-            },
-          },
-        },
-      },
-    },
-  }, getDashboard);
+  fastify.get('/dashboard', getDashboard);
 
   // Products
   fastify.get('/products', {
@@ -86,7 +65,7 @@ export default async function vendorRoutes(fastify: FastifyInstance) {
         properties: {
           page: { type: 'number', default: 1 },
           limit: { type: 'number', default: 20 },
-          status: { type: 'string', enum: ['pending', 'confirmed', 'processing', 'shipped', 'delivered', 'cancelled'] },
+          status: { type: 'string', enum: ['pending', 'confirmed', 'processing', 'shipped', 'out_for_delivery', 'delivered', 'cancelled', 'returned'] },
         },
       },
       response: {
@@ -107,6 +86,51 @@ export default async function vendorRoutes(fastify: FastifyInstance) {
       },
     },
   }, getVendorOrders);
+
+  // Get order details for editing
+  fastify.get('/orders/:orderId', {
+    schema: {
+      tags: ['Vendor'],
+      summary: 'Get order details for editing',
+      description: 'Get order details with available status options',
+      security: [{ bearerAuth: [] }],
+      params: {
+        type: 'object',
+        required: ['orderId'],
+        properties: {
+          orderId: { type: 'string' },
+        },
+      },
+    },
+  }, getOrderForEdit);
+
+  // Update order status
+  fastify.put('/orders/:orderId/status', {
+    schema: {
+      tags: ['Vendor'],
+      summary: 'Update order status',
+      description: 'Update the status of an order',
+      security: [{ bearerAuth: [] }],
+      params: {
+        type: 'object',
+        required: ['orderId'],
+        properties: {
+          orderId: { type: 'string' },
+        },
+      },
+      body: {
+        type: 'object',
+        required: ['status'],
+        properties: {
+          status: { 
+            type: 'string', 
+            enum: ['pending', 'confirmed', 'processing', 'shipped', 'out_for_delivery', 'delivered', 'cancelled', 'returned'] 
+          },
+          notes: { type: 'string' },
+        },
+      },
+    },
+  }, updateOrderStatus);
 
   // Profile
   fastify.put('/profile', {
@@ -153,29 +177,11 @@ export default async function vendorRoutes(fastify: FastifyInstance) {
   }, updateVendorProfile);
 
   // Analytics
-  fastify.get('/analytics', {
-    schema: {
-      tags: ['Vendor'],
-      summary: 'Get vendor analytics',
-      description: 'Retrieve vendor analytics and insights',
-      security: [{ bearerAuth: [] }],
-      response: {
-        200: {
-          description: 'Analytics retrieved successfully',
-          type: 'object',
-          properties: {
-            success: { type: 'boolean' },
-            data: { 
-              type: 'object',
-              properties: {
-                analytics: { type: 'object' }
-              }
-            },
-          },
-        },
-      },
-    },
-  }, getAnalytics);
+  // Analytics
+  fastify.get('/analytics', getAnalytics);
+
+  // Earnings
+  fastify.get('/earnings', getEarnings);
 
   // Inventory
   fastify.put('/inventory/:id', {

@@ -1,4 +1,5 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
+import { Vendor } from '../models/index.js';
 
 export const authenticate = async (request: FastifyRequest, reply: FastifyReply) => {
   try {
@@ -64,6 +65,24 @@ export const requireVendor = async (request: FastifyRequest, reply: FastifyReply
       success: false,
       message: 'Vendor access required',
       error: 'Forbidden',
+    });
+  }
+
+  // Check if vendor profile exists and is verified
+  const vendor = await Vendor.findOne({ userId: request.user.id });
+  if (!vendor) {
+    return reply.status(403).send({
+      success: false,
+      message: 'Vendor profile not found. Please complete your vendor registration.',
+      error: 'Forbidden',
+    });
+  }
+
+  if (!vendor.isVerified || vendor.verificationStatus !== 'approved') {
+    return reply.status(403).send({
+      success: false,
+      message: 'Your vendor account is pending verification. Please wait for admin approval.',
+      error: 'Vendor Not Verified',
     });
   }
 };

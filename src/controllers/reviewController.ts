@@ -1,6 +1,6 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
-import { Review, Product, Order } from '../models/index.js';
-
+import { Review, Product, Order, User, Vendor } from '../models/index.js';
+import { notifyNewReview } from '../utils/notificationHelper.js';
 // Get product reviews
 export const getProductReviews = async (req: FastifyRequest, reply: FastifyReply) => {
   try {
@@ -125,10 +125,30 @@ export const addProductReview = async (req: FastifyRequest, reply: FastifyReply)
     const allReviews = await Review.find({ productId });
     const avgRating = allReviews.reduce((sum: number, r: any) => sum + r.rating, 0) / allReviews.length;
     
-    await Product.findByIdAndUpdate(productId, {
+    const updatedProduct = await Product.findByIdAndUpdate(productId, {
       rating: Math.round(avgRating * 10) / 10,
       reviewCount: allReviews.length,
     });
+
+    // Notify vendor about new review
+    if (updatedProduct) {
+      try {
+        const vendor = await Vendor.findById(updatedProduct.vendorId);
+        if (vendor) {
+          const user = await User.findById(req.user?.id);
+          const reviewerName = user ? `${user.firstName} ${user.lastName}` : 'A customer';
+          await notifyNewReview(
+            vendor.userId.toString(),
+            productId,
+            updatedProduct.name,
+            rating,
+            reviewerName
+          );
+        }
+      } catch (notifError) {
+        console.error('Failed to send review notification:', notifError);
+      }
+    }
 
     reply.status(201).send({
       success: true,
