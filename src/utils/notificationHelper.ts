@@ -1,4 +1,5 @@
-import { Notification } from '../models/index.js';
+import { Notification, User } from '../models/index.js';
+import { emitTo } from '../services/events.js';
 
 interface CreateNotificationParams {
   userId: string;
@@ -31,7 +32,7 @@ export const createNotification = async (params: CreateNotificationParams) => {
       priority: params.priority || 'medium',
     });
 
-    console.log('Notification created successfully:', notification._id);
+    emitTo({ type: 'notification', kind: params.type, title: params.title, message: params.message, actionUrl: params.actionUrl }, [params.userId], false);
     return notification;
   } catch (error) {
     console.error('❌ Error creating notification:', error);
@@ -43,7 +44,7 @@ export const createNotification = async (params: CreateNotificationParams) => {
  * Create notification for new order (for vendor)
  */
 export const notifyNewOrder = async (vendorId: string, orderId: string, orderNumber: string) => {
-  const actionUrl = `/vendor/orders/${orderId}`;
+  const actionUrl = '/vendor/orders';
   console.log('📦 Notifying vendor about new order:', { 
     vendorId, 
     orderId, 
@@ -221,5 +222,15 @@ export const createBulkNotifications = async (userIds: string[], params: Omit<Cr
   } catch (error) {
     console.error('Error creating bulk notifications:', error);
     throw error;
+  }
+};
+
+/** Notify every active admin (new orders, seller applications, stock problems...). */
+export const notifyAdmins = async (params: Omit<CreateNotificationParams, 'userId'>) => {
+  try {
+    const admins = await User.find({ role: 'admin', isActive: true }).select('_id').lean();
+    await Promise.all(admins.map((a: any) => createNotification({ ...params, userId: String(a._id) }).catch(() => undefined)));
+  } catch (err) {
+    console.error('notifyAdmins failed:', err);
   }
 };

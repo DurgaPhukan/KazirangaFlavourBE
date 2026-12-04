@@ -1,6 +1,6 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
+import { transitionOrder, TransitionError } from '../services/orderLifecycle.js';
 import { Vendor, Product, Order } from '../models/index.js';
-import { notifyOrderStatusUpdate } from '../utils/notificationHelper.js';
 
 // Get vendor dashboard stats
 export const getDashboard = async (req: FastifyRequest, reply: FastifyReply) => {
@@ -230,127 +230,35 @@ export const getVendorOrders = async (req: FastifyRequest, reply: FastifyReply) 
 };
 
 // Update order status
-export const updateOrderStatus = async (req: FastifyRequest<{ 
+export const updateOrderStatus = async (req: FastifyRequest<{
   Params: { orderId: string };
-  Body: { status: string; notes?: string };
+  Body: { status: string; notes?: string; trackingNumber?: string; courier?: string; estimatedDelivery?: string };
 }>, reply: FastifyReply) => {
-  try {
-    const vendorId = req.user?.id;
-    const { orderId } = req.params;
-    const { status, notes } = req.body;
+  const { orderId } = req.params;
+  const { status, notes, trackingNumber, courier, estimatedDelivery } = req.body;
 
-    const vendor = await Vendor.findOne({ userId: vendorId });
-    if (!vendor) {
-      return reply.status(404).send({
-        success: false,
-        message: 'Vendor not found',
-      });
-    }
-
-    // Validate status - vendors can only update order status, not payment status
-    const validStatuses = ['pending', 'confirmed', 'processing', 'shipped', 'out_for_delivery', 'delivered', 'cancelled', 'returned'];
-    if (!validStatuses.includes(status)) {
-      return reply.status(400).send({
-        success: false,
-        message: 'Invalid order status. Valid statuses: ' + validStatuses.join(', '),
-      });
-    }
-
-    // Find order and verify vendor has items in it
-    const order = await Order.findById(orderId);
-    if (!order) {
-      return reply.status(404).send({
-        success: false,
-        message: 'Order not found',
-      });
-    }
-
-    // Check if vendor has items in this order
-    const hasVendorItems = order.items.some(
-      (item: any) => item.vendorId.toString() === vendor._id.toString()
-    );
-
-    if (!hasVendorItems) {
-      return reply.status(403).send({
-        success: false,
-        message: 'You do not have permission to update this order',
-      });
-    }
-
-    // Prevent status update if payment is not confirmed (except for cancellation)
-    const isPaymentConfirmed = order.paymentStatus === 'paid' || order.paymentStatus === 'cod';
-    if (status !== 'cancelled' && !isPaymentConfirmed) {
-      return reply.status(400).send({
-        success: false,
-        message: 'Cannot update order status. Payment is not confirmed yet.',
-      });
-    }
-
-    const oldStatus = order.status;
-
-    // Update order status
-    order.status = status as any;
-    if (notes) {
-      order.notes = notes;
-    }
-    await order.save();
-
-    // Fetch the updated order with population
-    const updatedOrder = await Order.findById(orderId)
-      .populate('customerId', 'firstName lastName email')
-      .lean()
-      .exec();
-
-    // Send notification to customer about status change
-    if (oldStatus !== status && updatedOrder) {
-      try {
-        console.log('🔔 Sending order status notification to customer...');
-        let customerId: string;
-        if (typeof updatedOrder.customerId === 'object' && updatedOrder.customerId !== null) {
-          customerId = (updatedOrder.customerId as any)._id?.toString() || (updatedOrder.customerId as any).toString();
-        } else {
-          customerId = updatedOrder.customerId as string;
-        }
-        
-        console.log('Customer ID:', customerId, 'Status:', status);
-        await notifyOrderStatusUpdate(
-          customerId,
-          updatedOrder._id.toString(),
-          updatedOrder.orderId || updatedOrder._id.toString().slice(-8),
-          status
-        );
-        console.log('✅ Order status notification sent to customer');
-      } catch (notifError) {
-        console.error('❌ Failed to send order status notification:', notifError);
-      }
-    }
-
-    reply.send({
-      success: true,
-      message: 'Order status updated successfully',
-      data: { 
-        order: {
-          ...updatedOrder,
-          _id: updatedOrder?._id?.toString(),
-          orderId: updatedOrder?.orderId,
-          status: updatedOrder?.status,
-          customerId: updatedOrder?.customerId,
-          items: updatedOrder?.items || [],
-          totalAmount: updatedOrder?.totalAmount,
-          paymentMethod: updatedOrder?.paymentMethod,
-          paymentStatus: updatedOrder?.paymentStatus,
-          createdAt: updatedOrder?.createdAt,
-          updatedAt: updatedOrder?.updatedAt,
-        }
-      },
-    });
-  } catch (error) {
-    reply.status(500).send({
-      success: false,
-      message: 'Failed to update order status',
-      error: error instanceof Error ? error.message : 'Unknown error',
-    });
+  const vendor = await Vendor.findOne({ userId: req.user?.id });
+  if (!vendor) {
+    return reply.status(404).send({ success: false, message: 'Vendor not found' });
   }
+  const order = await Order.findById(orderId);
+  if (!order) {
+    return reply.status(404).send({ success: false, message: 'Order not found' });
+  }
+  if (!order.items.some((item: any) => item.vendorId.toString() === vendor._id.toString())) {
+    return reply.status(403).send({ success: false, message: 'You do not have permission to update this order' });
+  }
+  const paid = order.paymentStatus === 'paid' || order.paymentStatus === 'cod';
+  if (status !== 'cancelled' && !paid) {
+    return reply.status(400).send({ success: false, message: 'Cannot update order status. Payment is not confirmed yet.' });
+  }
+  try {
+    await transitionOrder(order, status as any, { byRole: 'vendor', note: notes, trackingNumber, courier, estimatedDelivery });
+  } catch (err) {
+    if (err instanceof TransitionError) return reply.status(400).send({ success: false, message: err.message });
+    throw err;
+  }
+  reply.send({ success: true, message: 'Order status updated successfully', data: { order } });
 };
 
 // Get order details for editing

@@ -112,6 +112,8 @@ export interface IOrder {
   finalPrice: number;
   notes?: string;
   trackingNumber?: string;
+  courier?: string;
+  statusHistory: { status: string; at: Date; note?: string; byRole?: string }[];
   estimatedDelivery?: Date;
   deliveredAt?: Date;
   cancelledAt?: Date;

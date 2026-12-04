@@ -77,7 +77,7 @@ export const addProductReview = async (req: FastifyRequest, reply: FastifyReply)
 
     // Check if user has purchased this product
     const hasPurchased = await Order.exists({
-      userId: req.user?.id,
+      customerId: req.user?.id,
       'items.productId': productId,
       status: 'delivered',
     });
@@ -104,7 +104,7 @@ export const addProductReview = async (req: FastifyRequest, reply: FastifyReply)
 
     // Find the order for this product
     const order = await Order.findOne({
-      userId: req.user?.id,
+      customerId: req.user?.id,
       'items.productId': productId,
       status: 'delivered',
     });

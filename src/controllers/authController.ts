@@ -1,4 +1,8 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
+import { createHash, randomBytes } from 'crypto';
+import { notifyAdmins } from '../utils/notificationHelper.js';
+import { emailPasswordReset } from '../services/emails.js';
+import { siteUrl } from '../services/mailer.js';
 import { User, Vendor } from '../models/index.js';
 import { registerSchema, loginSchema } from '../utils/validation.js';
 
@@ -33,6 +37,7 @@ export const register = async (request: FastifyRequest, reply: FastifyReply) => 
         rating: 0,
         totalReviews: 0,
       });
+      void notifyAdmins({ type: 'vendor', title: 'New seller application', message: `${user.firstName} ${user.lastName} (${user.email}) applied to sell`, actionUrl: '/admin/vendors', priority: 'high' });
     }
 
     // Generate JWT token
@@ -198,4 +203,34 @@ export const logout = async (_request: FastifyRequest, reply: FastifyReply) => {
     success: true,
     message: 'Logged out successfully',
   });
+};
+
+// ---------- Password reset (email link) ----------
+const hashToken = (t: string) => createHash('sha256').update(t).digest('hex');
+
+export const forgotPassword = async (request: FastifyRequest, reply: FastifyReply) => {
+  const { email } = request.body as { email: string };
+  const user = await User.findOne({ email: String(email).toLowerCase().trim() });
+  if (user && user.isActive) {
+    const token = randomBytes(32).toString('hex');
+    user.passwordResetToken = hashToken(token); // only the hash is stored
+    user.passwordResetExpires = new Date(Date.now() + 60 * 60 * 1000);
+    await user.save();
+    void emailPasswordReset(user.email, user.firstName, `${siteUrl()}/reset-password?token=${token}`);
+  }
+  // Same answer whether or not the account exists (prevents email enumeration)
+  reply.send({ success: true, message: 'If an account exists for that email, a reset link is on its way.' });
+};
+
+export const resetPassword = async (request: FastifyRequest, reply: FastifyReply) => {
+  const { token, password } = request.body as { token: string; password: string };
+  const user = await User.findOne({ passwordResetToken: hashToken(token), passwordResetExpires: { $gt: new Date() } });
+  if (!user) {
+    return reply.status(400).send({ success: false, message: 'This reset link is invalid or has expired. Please request a new one.' });
+  }
+  user.password = password; // hashed by the pre-save hook
+  user.passwordResetToken = undefined;
+  user.passwordResetExpires = undefined;
+  await user.save();
+  reply.send({ success: true, message: 'Password updated. You can now sign in.' });
 };

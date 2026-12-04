@@ -2,7 +2,10 @@ import type { FastifyRequest, FastifyReply } from 'fastify';
 import { Order, Product, Cart, Vendor } from '../models/index.js';
 import { createOrderSchema, updateOrderStatusSchema } from '../utils/validation.js';
 import { getPaginationParams } from '../utils/helpers.js';
-import { notifyNewOrder, notifyOrderStatusUpdate, createNotification, notifyLowStock } from '../utils/notificationHelper.js';
+import { emailOrderPlaced } from '../services/emails.js';
+import { User } from '../models/index.js';
+import { transitionOrder, announce, TransitionError } from '../services/orderLifecycle.js';
+import { notifyAdmins, notifyNewOrder, createNotification, notifyLowStock } from '../utils/notificationHelper.js';
 
 export const createOrder = async (request: FastifyRequest, reply: FastifyReply) => {
   try {
@@ -11,46 +14,59 @@ export const createOrder = async (request: FastifyRequest, reply: FastifyReply) 
     // Use shippingAddress as billingAddress if not provided
     const billingAddress = validatedData.billingAddress || validatedData.shippingAddress;
 
-    // Verify all products exist and have sufficient stock
-    const productIds = validatedData.items.map(item => item.productId);
-    const products = await Product.find({ _id: { $in: productIds } });
+    // Merge duplicate lines and load products — prices ALWAYS come from the database, never the client
+    const wanted = new Map<string, number>();
+    for (const item of validatedData.items) {
+      wanted.set(item.productId, (wanted.get(item.productId) || 0) + item.quantity);
+    }
+    const products = await Product.find({ _id: { $in: [...wanted.keys()] }, isActive: true });
 
-    if (products.length !== validatedData.items.length) {
+    if (products.length !== wanted.size) {
       return reply.status(400).send({
         success: false,
-        message: 'Some products not found',
+        message: 'Some products are no longer available',
       });
     }
 
-    // Build order items with vendor info
-    const orderItems = validatedData.items.map(item => {
-      const product = products.find(p => p._id!.toString() === item.productId);
-      if (!product) {
-        throw new Error('Product not found');
-      }
-
-      if (product.stock < item.quantity) {
+    const orderItems = products.map((product) => {
+      const quantity = wanted.get(product._id!.toString())!;
+      if (product.stock < quantity) {
         throw new Error(`Insufficient stock for ${product.name}`);
       }
-
       return {
-        productId: item.productId,
+        productId: product._id,
         vendorId: product.vendorId,
         name: product.name,
-        price: item.price,
-        quantity: item.quantity,
+        price: product.discountPrice && product.discountPrice < product.price ? product.discountPrice : product.price,
+        quantity,
         image: product.images[0],
       };
     });
 
-    // Calculate amounts
-    const totalAmount = validatedData.items.reduce((sum, item) => sum + item.price * item.quantity, 0);
-    const shippingCost = totalAmount > 500 ? 0 : 50; // Free shipping over ₹500
-    const taxAmount = totalAmount * 0.18; // 18% GST
+    // Reserve stock atomically (guards against overselling under concurrent orders)
+    const reserved: { id: string; qty: number }[] = [];
+    for (const item of orderItems) {
+      const res = await Product.updateOne(
+        { _id: item.productId, stock: { $gte: item.quantity } },
+        { $inc: { stock: -item.quantity } }
+      );
+      if (res.modifiedCount !== 1) {
+        for (const r of reserved) await Product.updateOne({ _id: r.id }, { $inc: { stock: r.qty } });
+        throw new Error(`Insufficient stock for ${item.name}`);
+      }
+      reserved.push({ id: String(item.productId), qty: item.quantity });
+    }
+
+    // Calculate amounts (kept in sync with the storefront: free shipping from ₹499, flat ₹49, 5% GST)
+    const totalAmount = orderItems.reduce((sum, item) => sum + item.price * item.quantity, 0);
+    const shippingCost = totalAmount >= 499 ? 0 : 49;
+    const taxAmount = Math.round(totalAmount * 0.05);
     const finalPrice = totalAmount + shippingCost + taxAmount;
 
-    // Create order
-    const order = await Order.create({
+    // Create order (release reserved stock if it fails)
+    let order;
+    try {
+      order = await Order.create({
       customerId: request.user.id,
       items: orderItems,
       shippingAddress: validatedData.shippingAddress,
@@ -64,18 +80,22 @@ export const createOrder = async (request: FastifyRequest, reply: FastifyReply) 
       notes: validatedData.notes,
       // Payment status: COD stays as 'cod', online payments are 'processing' until confirmed
       paymentStatus: validatedData.paymentMethod === 'cod' ? 'cod' : 'processing',
-      // Order status: COD orders are confirmed immediately, online payments wait for payment confirmation
-      status: validatedData.paymentMethod === 'cod' ? 'confirmed' : 'pending',
-    });
+      // Every order starts as 'pending' until the seller confirms it
+      status: 'pending',
+      statusHistory: [{ status: 'pending', at: new Date(), note: 'Order placed', byRole: 'customer' }],
+      });
+    } catch (err) {
+      for (const r of reserved) await Product.updateOne({ _id: r.id }, { $inc: { stock: r.qty } });
+      throw err;
+    }
 
-    // Update product stock and check for low stock
-    for (const item of validatedData.items) {
-      const product = await Product.findByIdAndUpdate(
-        item.productId,
-        { $inc: { stock: -item.quantity } },
-        { new: true }
-      );
-      
+    // Low-stock alerts (stock was already reserved above)
+    for (const item of orderItems) {
+      const product = await Product.findById(item.productId);
+      if (product && product.stock === 0) {
+        void notifyAdmins({ type: 'system', title: 'Out of stock', message: `${product.name} just sold out`, actionUrl: '/admin/products', priority: 'high' });
+      }
+
       // Notify vendor if stock is low (below 10 units)
       if (product && product.stock <= 10 && product.stock > 0) {
         try {
@@ -93,6 +113,10 @@ export const createOrder = async (request: FastifyRequest, reply: FastifyReply) 
         }
       }
     }
+
+    announce(order, 'order:new', 'New order received');
+    void notifyAdmins({ type: 'order', title: 'New order', message: `Order #${order.orderId} for ₹${Math.round(order.finalPrice)} was just placed`, actionUrl: '/admin/orders', priority: 'medium' });
+    User.findById(request.user.id).select('email firstName').then((u) => { if (u) void emailOrderPlaced(u.email, u.firstName, order); }).catch(() => undefined);
 
     // Clear cart
     await Cart.findOneAndUpdate(
@@ -269,74 +293,39 @@ export const updateOrderStatus = async (
   request: FastifyRequest<{ Params: { id: string } }>,
   reply: FastifyReply
 ) => {
-  try {
-    const validatedData = updateOrderStatusSchema.parse(request.body);
-
-    const order = await Order.findById(request.params.id);
-    if (!order) {
-      return reply.status(404).send({
-        success: false,
-        message: 'Order not found',
-      });
-    }
-
-    const oldStatus = order.status;
-
-    // Update order status
-    order.status = validatedData.status;
-    if (validatedData.trackingNumber) {
-      order.trackingNumber = validatedData.trackingNumber;
-    }
-
-    if (validatedData.status === 'delivered') {
-      order.deliveredAt = new Date();
-    }
-
-    if (validatedData.status === 'cancelled') {
-      order.cancelledAt = new Date();
-      // Restore product stock
-      for (const item of order.items) {
-        await Product.findByIdAndUpdate(item.productId, {
-          $inc: { stock: item.quantity },
-        });
-      }
-    }
-
-    await order.save();
-
-    // Send notification to customer about status change
-    if (oldStatus !== validatedData.status) {
-      try {
-        console.log('🔔 Sending order status notification:', {
-          customerId: order.customerId,
-          orderId: order._id,
-          status: validatedData.status
-        });
-        await notifyOrderStatusUpdate(
-          order.customerId.toString(),
-          order._id.toString(),
-          order.orderId,
-          validatedData.status
-        );
-        console.log('✅ Order status notification sent');
-      } catch (notifError) {
-        console.error('❌ Failed to send order status notification:', notifError);
-      }
-    }
-
-    reply.send({
-      success: true,
-      message: 'Order status updated successfully',
-      data: { order },
-    });
-  } catch (error: any) {
-    if (error.name === 'ZodError') {
-      return reply.status(400).send({
-        success: false,
-        message: 'Validation error',
-        errors: error.errors,
-      });
-    }
-    throw error;
+  const data = updateOrderStatusSchema.parse(request.body) as any;
+  const order = await Order.findById(request.params.id);
+  if (!order) {
+    return reply.status(404).send({ success: false, message: 'Order not found' });
   }
+  try {
+    await transitionOrder(order, data.status, {
+      byRole: request.user.role === 'admin' ? 'admin' : 'vendor',
+      trackingNumber: data.trackingNumber,
+    });
+  } catch (err) {
+    if (err instanceof TransitionError) return reply.status(400).send({ success: false, message: err.message });
+    throw err;
+  }
+  reply.send({ success: true, message: 'Order status updated successfully', data: { order } });
+};
+
+// Customer cancels their own order (only before it ships)
+export const cancelMyOrder = async (
+  request: FastifyRequest<{ Params: { id: string } }>,
+  reply: FastifyReply
+) => {
+  const order = await Order.findOne({ _id: request.params.id, customerId: request.user.id });
+  if (!order) {
+    return reply.status(404).send({ success: false, message: 'Order not found' });
+  }
+  try {
+    await transitionOrder(order, 'cancelled', { byRole: 'customer', note: 'Cancelled by you' });
+  } catch (err) {
+    if (err instanceof TransitionError) {
+      return reply.status(400).send({ success: false, message: `Orders that are ${order.status.replace(/_/g, ' ')} can no longer be cancelled` });
+    }
+    throw err;
+  }
+  reply.send({ success: true, message: 'Order cancelled', data: { order } });
 };

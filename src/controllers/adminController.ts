@@ -1,6 +1,7 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
 import { User, Vendor, Product, Order, Category } from '../models/index.js';
-import { notifyOrderStatusUpdate, notifyPaymentStatus, notifyVendorVerification } from '../utils/notificationHelper.js';
+import { transitionOrder, announce, TransitionError } from '../services/orderLifecycle.js';
+import { notifyPaymentStatus, notifyVendorVerification } from '../utils/notificationHelper.js';
 
 // Get admin dashboard stats
 export const getDashboard = async (_req: FastifyRequest, reply: FastifyReply) => {
@@ -381,16 +382,22 @@ export const toggleProductStatus = async (req: FastifyRequest, reply: FastifyRep
 // Get all orders
 export const getAllOrders = async (req: FastifyRequest, reply: FastifyReply) => {
   try {
-    const { page = 1, limit = 20, status, paymentStatus } = req.query as {
+    const { page = 1, limit = 20, status, paymentStatus, search } = req.query as {
       page?: number;
       limit?: number;
       status?: string;
       paymentStatus?: string;
+      search?: string;
     };
 
     const filter: any = {};
     if (status) filter.status = status;
     if (paymentStatus) filter.paymentStatus = paymentStatus;
+    if (search?.trim()) {
+      const rx = new RegExp(search.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+      const people = await User.find({ $or: [{ firstName: rx }, { lastName: rx }, { email: rx }] }).select('_id').lean();
+      filter.$or = [{ orderId: rx }, { customerId: { $in: people.map((p: any) => String(p._id)) } }];
+    }
 
     const orders = await Order.find(filter)
       .populate('customerId', 'firstName lastName email')
@@ -526,64 +533,45 @@ export const updateUser = async (req: FastifyRequest, reply: FastifyReply) => {
 export const updateOrderStatus = async (req: FastifyRequest, reply: FastifyReply) => {
   try {
     const { id } = req.params as { id: string };
-    const { status, paymentStatus } = req.body as {
-      status?: 'pending' | 'confirmed' | 'processing' | 'shipped' | 'out_for_delivery' | 'delivered' | 'cancelled' | 'returned';
-      paymentStatus?: 'pending' | 'processing' | 'paid' | 'failed' | 'refunded' | 'cod';
+    const body = req.body as {
+      status?: string; paymentStatus?: string; trackingNumber?: string; courier?: string; estimatedDelivery?: string; note?: string;
     };
 
     const order = await Order.findById(id);
     if (!order) {
-      return reply.status(404).send({
-        success: false,
-        message: 'Order not found',
-      });
+      return reply.status(404).send({ success: false, message: 'Order not found' });
     }
 
-    const oldStatus = order.status;
-    const oldPaymentStatus = order.paymentStatus;
-
-    if (status) order.status = status;
-    if (paymentStatus) order.paymentStatus = paymentStatus;
-    
-    await order.save();
-
-    const updatedOrder = await Order.findById(id)
-      .populate('customerId', 'firstName lastName email');
-
-    // Send notifications for status changes
-    if (status && status !== oldStatus && updatedOrder) {
-      try {
-        await notifyOrderStatusUpdate(
-          (updatedOrder.customerId as any)._id.toString(),
-          updatedOrder._id.toString(),
-          updatedOrder.orderId || updatedOrder._id.toString().slice(-8),
-          status
-        );
-      } catch (error) {
-        console.error('Error sending order status notification:', error);
+    try {
+      if (body.status && body.status !== order.status) {
+        await transitionOrder(order, body.status as any, {
+          byRole: 'admin', note: body.note, trackingNumber: body.trackingNumber, courier: body.courier, estimatedDelivery: body.estimatedDelivery,
+        });
+      } else if (body.trackingNumber || body.courier || body.estimatedDelivery) {
+        if (body.trackingNumber) order.trackingNumber = body.trackingNumber;
+        if (body.courier) order.courier = body.courier;
+        if (body.estimatedDelivery) order.estimatedDelivery = new Date(body.estimatedDelivery);
+        await order.save();
+        await announce(order, 'order:updated', 'Delivery details updated');
       }
+    } catch (err) {
+      if (err instanceof TransitionError) return reply.status(400).send({ success: false, message: err.message });
+      throw err;
     }
 
-    // Send notifications for payment status changes
-    if (paymentStatus && paymentStatus !== oldPaymentStatus && updatedOrder) {
+    if (body.paymentStatus && body.paymentStatus !== order.paymentStatus) {
+      order.paymentStatus = body.paymentStatus as any;
+      await order.save();
       try {
-        await notifyPaymentStatus(
-          (updatedOrder.customerId as any)._id.toString(),
-          updatedOrder._id.toString(),
-          updatedOrder.orderId || updatedOrder._id.toString().slice(-8),
-          paymentStatus,
-          updatedOrder.totalAmount
-        );
+        await notifyPaymentStatus(String(order.customerId), String(order._id), order.orderId, body.paymentStatus, order.totalAmount);
       } catch (error) {
         console.error('Error sending payment status notification:', error);
       }
+      await announce(order, 'order:updated', 'Payment status updated');
     }
 
-    reply.send({
-      success: true,
-      message: 'Order updated successfully',
-      data: { order: updatedOrder },
-    });
+    const updatedOrder = await Order.findById(id).populate('customerId', 'firstName lastName email');
+    reply.send({ success: true, message: 'Order updated successfully', data: { order: updatedOrder } });
   } catch (error) {
     reply.status(500).send({
       success: false,
@@ -658,4 +646,61 @@ export const deleteUser = async (req: FastifyRequest, reply: FastifyReply) => {
       error: error instanceof Error ? error.message : 'Unknown error',
     });
   }
+};
+
+// Dashboard insights: trends, charts, alerts
+export const getInsights = async (_req: FastifyRequest, reply: FastifyReply) => {
+  const DAYS = 14;
+  const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  const today = startOfDay(new Date());
+  const since = new Date(today.getTime() - (DAYS - 1) * 86400000);
+  const yesterday = new Date(today.getTime() - 86400000);
+  const live = { status: { $nin: ['cancelled', 'returned'] } };
+
+  const [daily, statusCounts, topProducts, lowStock, recent, pendingSellers, todayAgg, yesterdayAgg, weekAgg, prevWeekAgg] = await Promise.all([
+    Order.aggregate([
+      { $match: { createdAt: { $gte: since }, ...live } },
+      { $group: { _id: { $dateToString: { format: '%Y-%m-%d', date: '$createdAt' } }, orders: { $sum: 1 }, revenue: { $sum: '$finalPrice' } } },
+    ]),
+    Order.aggregate([{ $group: { _id: '$status', count: { $sum: 1 } } }]),
+    Order.aggregate([
+      { $match: live },
+      { $unwind: '$items' },
+      { $group: { _id: '$items.productId', name: { $first: '$items.name' }, image: { $first: '$items.image' }, units: { $sum: '$items.quantity' }, revenue: { $sum: { $multiply: ['$items.price', '$items.quantity'] } } } },
+      { $sort: { units: -1 } },
+      { $limit: 5 },
+    ]),
+    Product.find({ isActive: true, stock: { $lte: 10 } }).sort({ stock: 1 }).limit(8).select('name stock images').lean(),
+    Order.find().sort({ createdAt: -1 }).limit(6).populate('customerId', 'firstName lastName').select('orderId status finalPrice createdAt customerId').lean(),
+    Vendor.countDocuments({ verificationStatus: 'pending' }),
+    Order.aggregate([{ $match: { createdAt: { $gte: today }, ...live } }, { $group: { _id: null, orders: { $sum: 1 }, revenue: { $sum: '$finalPrice' } } }]),
+    Order.aggregate([{ $match: { createdAt: { $gte: yesterday, $lt: today }, ...live } }, { $group: { _id: null, orders: { $sum: 1 }, revenue: { $sum: '$finalPrice' } } }]),
+    Order.aggregate([{ $match: { createdAt: { $gte: new Date(today.getTime() - 6 * 86400000) }, ...live } }, { $group: { _id: null, orders: { $sum: 1 }, revenue: { $sum: '$finalPrice' } } }]),
+    Order.aggregate([{ $match: { createdAt: { $gte: new Date(today.getTime() - 13 * 86400000), $lt: new Date(today.getTime() - 6 * 86400000) }, ...live } }, { $group: { _id: null, orders: { $sum: 1 }, revenue: { $sum: '$finalPrice' } } }]),
+  ]);
+
+  const byDay = new Map(daily.map((d: any) => [d._id, d]));
+  const series = Array.from({ length: DAYS }, (_, i) => {
+    const d = new Date(since.getTime() + i * 86400000);
+    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const row: any = byDay.get(key);
+    return { date: key, orders: row?.orders ?? 0, revenue: Math.round(row?.revenue ?? 0) };
+  });
+  const pick = (a: any[]) => ({ orders: a[0]?.orders ?? 0, revenue: Math.round(a[0]?.revenue ?? 0) });
+
+  reply.send({
+    success: true,
+    data: {
+      series,
+      today: pick(todayAgg),
+      yesterday: pick(yesterdayAgg),
+      week: pick(weekAgg),
+      prevWeek: pick(prevWeekAgg),
+      statusCounts: Object.fromEntries(statusCounts.map((s: any) => [s._id, s.count])),
+      topProducts,
+      lowStock,
+      recentOrders: recent,
+      pendingSellers,
+    },
+  });
 };

@@ -7,15 +7,19 @@ export const getNotifications = async (req: FastifyRequest, reply: FastifyReply)
     const userId = req.user.id;
     console.log('📬 Fetching notifications for user:', userId);
     
-    const { limit = 20, page = 1, unreadOnly = false } = req.query as {
+    const { limit = 20, page = 1, unreadOnly = false, type } = req.query as {
       limit?: number;
       page?: number;
       unreadOnly?: boolean;
+      type?: string;
     };
 
     const query: any = { userId };
     if (unreadOnly) {
       query.isRead = false;
+    }
+    if (type) {
+      query.type = type;
     }
 
     const skip = (page - 1) * limit;

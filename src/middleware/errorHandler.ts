@@ -2,10 +2,10 @@ import type { FastifyError, FastifyRequest, FastifyReply } from 'fastify';
 
 export const errorHandler = (
   error: FastifyError,
-  _request: FastifyRequest,
+  request: FastifyRequest,
   reply: FastifyReply
 ) => {
-  console.error('Error:', error);
+  request.log.error(error);
 
   // Mongoose validation error
   if (error.name === 'ValidationError') {
@@ -70,9 +70,10 @@ export const errorHandler = (
 
   // Default error
   const statusCode = error.statusCode || 500;
+  const hide = statusCode >= 500 && process.env.NODE_ENV === 'production';
   reply.status(statusCode).send({
     success: false,
-    message: error.message || 'Internal server error',
+    message: hide ? 'Internal server error' : error.message || 'Internal server error',
     error: statusCode === 500 ? 'Internal Server Error' : error.message,
   });
 };

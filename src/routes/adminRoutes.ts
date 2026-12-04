@@ -13,6 +13,7 @@ import {
   updateOrderStatus,
   getOrderDetails,
   getAnalytics,
+  getInsights,
 } from '../controllers/adminController.js';
 
 export default async function adminRoutes(fastify: FastifyInstance) {
@@ -380,10 +381,16 @@ export default async function adminRoutes(fastify: FastifyInstance) {
             type: 'string',
             enum: ['pending', 'processing', 'paid', 'failed', 'refunded', 'cod']
           },
+          trackingNumber: { type: 'string' },
+          courier: { type: 'string' },
+          estimatedDelivery: { type: 'string' },
+          note: { type: 'string' },
         },
       },
     },
   }, updateOrderStatus);
+
+  fastify.get('/insights', { schema: { tags: ['Admin'], summary: 'Dashboard insights (trends, top products, alerts)', security: [{ bearerAuth: [] }] } }, getInsights);
 
   // Analytics
   fastify.get('/analytics', {

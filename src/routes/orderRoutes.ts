@@ -5,6 +5,7 @@ import {
   getOrders,
   getOrderById,
   updateOrderStatus,
+  cancelMyOrder,
 } from '../controllers/orderController.js';
 
 export default async function orderRoutes(fastify: FastifyInstance) {
@@ -77,6 +78,16 @@ export default async function orderRoutes(fastify: FastifyInstance) {
     },
   }, getOrderById);
 
+  fastify.post('/:id/cancel', {
+    schema: {
+      tags: ['Orders'],
+      summary: 'Cancel my order',
+      description: 'Customers can cancel their own order until it ships',
+      security: [{ bearerAuth: [] }],
+      params: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } },
+    },
+  }, async (request, reply) => await cancelMyOrder(request as any, reply));
+
   // Vendor/Admin routes
   fastify.put('/:id/status', {
     onRequest: [authorizeRoles('vendor', 'admin')],
@@ -98,7 +109,7 @@ export default async function orderRoutes(fastify: FastifyInstance) {
         properties: {
           status: {
             type: 'string',
-            enum: ['pending', 'confirmed', 'processing', 'shipped', 'delivered', 'cancelled', 'returned'],
+            enum: ['pending', 'confirmed', 'processing', 'shipped', 'out_for_delivery', 'delivered', 'cancelled', 'returned'],
           },
           trackingNumber: { type: 'string' },
         },

@@ -120,7 +120,7 @@ export default async function userRoutes(fastify: FastifyInstance) {
         required: ['currentPassword', 'newPassword'],
         properties: {
           currentPassword: { type: 'string' },
-          newPassword: { type: 'string', minLength: 6 },
+          newPassword: { type: 'string', minLength: 8, maxLength: 72 },
         },
       },
       response: {

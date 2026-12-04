@@ -127,6 +127,10 @@ export default async function vendorRoutes(fastify: FastifyInstance) {
             enum: ['pending', 'confirmed', 'processing', 'shipped', 'out_for_delivery', 'delivered', 'cancelled', 'returned'] 
           },
           notes: { type: 'string' },
+          trackingNumber: { type: 'string' },
+          courier: { type: 'string' },
+          estimatedDelivery: { type: 'string' },
+          note: { type: 'string' },
         },
       },
     },

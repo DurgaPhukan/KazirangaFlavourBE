@@ -14,7 +14,7 @@ interface Config {
     refreshExpiresIn: string;
   };
   cors: {
-    origin: string;
+    origin: string | string[];
   };
   upload: {
     maxFileSize: number;
@@ -27,6 +27,13 @@ interface Config {
   admin: {
     email: string;
     password: string;
+  };
+  mail: {
+    host?: string;
+    port: number;
+    user?: string;
+    pass?: string;
+    from: string;
   };
 }
 
@@ -44,7 +51,7 @@ export const config: Config = {
     refreshExpiresIn: process.env.REFRESH_TOKEN_EXPIRES_IN || '30d',
   },
   cors: {
-    origin: process.env.FRONTEND_URL || 'http://localhost:5173',
+    origin: (process.env.FRONTEND_URL || 'http://localhost:5173').split(',').map((o) => o.trim()),
   },
   upload: {
     maxFileSize: parseInt(process.env.MAX_FILE_SIZE || '5242880', 10),
@@ -58,4 +65,23 @@ export const config: Config = {
     email: process.env.ADMIN_EMAIL || 'admin@kazirangaflavours.com',
     password: process.env.ADMIN_PASSWORD || 'Admin@123456',
   },
+  // Any SMTP provider works (Amazon SES, Resend, SendGrid, Gmail app password...). Unset = emails are only logged.
+  mail: {
+    host: process.env.SMTP_HOST,
+    port: parseInt(process.env.SMTP_PORT || '587', 10),
+    user: process.env.SMTP_USER,
+    pass: process.env.SMTP_PASS,
+    from: process.env.MAIL_FROM || 'Kaziranga Flavours <no-reply@kazirangaflavours.com>',
+  },
 };
+
+// Fail fast on insecure production configuration
+if (config.env === 'production') {
+  const weak = (v: string) => !v || v.startsWith('your-') || v.length < 32;
+  if (weak(config.jwt.secret) || weak(config.jwt.refreshSecret)) {
+    throw new Error('JWT_SECRET and REFRESH_TOKEN_SECRET must be set to random strings of 32+ characters in production');
+  }
+  if (config.admin.password === 'Admin@123456') {
+    throw new Error('Set a strong ADMIN_PASSWORD in production');
+  }
+}

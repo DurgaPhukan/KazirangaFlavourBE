@@ -28,7 +28,6 @@ const startServer = async () => {
       });
       console.log('✅ Default admin user created');
       console.log(`   Email: ${config.admin.email}`);
-      console.log(`   Password: ${config.admin.password}`);
     } else {
       console.log('✅ Admin user already exists');
     }

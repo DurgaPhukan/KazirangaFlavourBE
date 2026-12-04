@@ -27,6 +27,7 @@ export default async function notificationRoutes(fastify: FastifyInstance) {
           limit: { type: 'number', default: 20 },
           page: { type: 'number', default: 1 },
           unreadOnly: { type: 'boolean', default: false },
+          type: { type: 'string' },
         },
       },
     },

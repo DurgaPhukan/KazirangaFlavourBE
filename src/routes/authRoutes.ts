@@ -1,10 +1,12 @@
 import type { FastifyInstance } from 'fastify';
+import { forgotPassword, resetPassword } from '../controllers/authController.js';
 import { authenticate } from '../middleware/auth.js';
 import { register, login, getMe, logout } from '../controllers/authController.js';
 
 export default async function authRoutes(fastify: FastifyInstance) {
   // Public routes
   fastify.post('/register', {
+    config: { rateLimit: { max: 20, timeWindow: '15 minutes' } },
     schema: {
       tags: ['Authentication'],
       summary: 'Register a new user',
@@ -66,6 +68,7 @@ export default async function authRoutes(fastify: FastifyInstance) {
   }, register);
 
   fastify.post('/login', {
+    config: { rateLimit: { max: 10, timeWindow: '15 minutes' } },
     schema: {
       tags: ['Authentication'],
       summary: 'Login user',
@@ -191,4 +194,22 @@ export default async function authRoutes(fastify: FastifyInstance) {
       },
     },
   }, logout);
+
+  fastify.post('/forgot-password', {
+    config: { rateLimit: { max: 5, timeWindow: '15 minutes' } },
+    schema: {
+      tags: ['Authentication'],
+      summary: 'Request a password reset email',
+      body: { type: 'object', required: ['email'], properties: { email: { type: 'string', format: 'email' } } },
+    },
+  }, forgotPassword);
+
+  fastify.post('/reset-password', {
+    config: { rateLimit: { max: 10, timeWindow: '15 minutes' } },
+    schema: {
+      tags: ['Authentication'],
+      summary: 'Set a new password using the emailed token',
+      body: { type: 'object', required: ['token', 'password'], properties: { token: { type: 'string', minLength: 20 }, password: { type: 'string', minLength: 8, maxLength: 72 } } },
+    },
+  }, resetPassword);
 }

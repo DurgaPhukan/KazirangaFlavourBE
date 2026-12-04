@@ -4,6 +4,7 @@ import jwt from '@fastify/jwt';
 import multipart from '@fastify/multipart';
 import fastifyStatic from '@fastify/static';
 import rateLimit from '@fastify/rate-limit';
+import helmet from '@fastify/helmet';
 import swagger from '@fastify/swagger';
 import swaggerUi from '@fastify/swagger-ui';
 import { fileURLToPath } from 'url';
@@ -17,6 +18,7 @@ const __dirname = dirname(__filename);
 
 export const buildApp = async () => {
   const fastify = Fastify({
+    trustProxy: true,
     logger: config.env === 'production' ? true : {
       level: 'info',
     },
@@ -71,6 +73,12 @@ export const buildApp = async () => {
     transformStaticCSP: (header) => header,
   });
 
+  // Security headers (images are served cross-origin to the storefront)
+  await fastify.register(helmet, {
+    contentSecurityPolicy: false,
+    crossOriginResourcePolicy: { policy: 'cross-origin' },
+  });
+
   // Register CORS
   await fastify.register(cors, {
     origin: config.cors.origin,
@@ -97,7 +105,7 @@ export const buildApp = async () => {
 
   // Register rate limiting
   await fastify.register(rateLimit, {
-    max: 1000, // Increased for development/testing
+    max: config.env === 'production' ? 300 : 1000,
     timeWindow: '15 minutes',
   });
 

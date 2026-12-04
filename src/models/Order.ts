@@ -41,6 +41,16 @@ const orderItemSchema = new Schema({
   image: String,
 });
 
+const statusEventSchema = new Schema(
+  {
+    status: { type: String, required: true },
+    at: { type: Date, default: Date.now },
+    note: String,
+    byRole: { type: String, enum: ['customer', 'vendor', 'admin', 'system'], default: 'system' },
+  },
+  { _id: false }
+);
+
 const orderSchema = new Schema<IOrder>(
   {
     orderId: {
@@ -112,6 +122,8 @@ const orderSchema = new Schema<IOrder>(
     },
     notes: String,
     trackingNumber: String,
+    courier: String,
+    statusHistory: { type: [statusEventSchema], default: [] },
     estimatedDelivery: Date,
     deliveredAt: Date,
     cancelledAt: Date,
