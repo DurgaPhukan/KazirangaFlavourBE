@@ -397,16 +397,8 @@ export default async function userRoutes(fastify: FastifyInstance) {
               properties: {
                 wishlist: { 
                   type: 'array', 
-                  items: { 
-                    type: 'object',
-                    properties: {
-                      id: { type: 'string' },
-                      userId: { type: 'string' },
-                      productId: { type: 'string' },
-                      product: { type: 'object' },
-                      createdAt: { type: 'string' },
-                    }
-                  } 
+                  // Rows carry a populated product, so don't let the serializer coerce fields to strings
+                  items: { type: 'object', additionalProperties: true } 
                 },
               },
             },

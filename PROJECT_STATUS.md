@@ -107,3 +107,18 @@ Goal: make FE+BE production-grade, then deploy (S3 images, email, payments, host
 - Bell: per-type icons, "View all" footer. Staff get live toasts for non-order notifications.
 - `pages/admin/Dashboard.tsx` rebuilt: alert tiles, KPI trends, `RevenueChart` (SVG bars, hover tooltip, sr-only table), status breakdown, recent orders, best sellers, low stock. Admin Orders/Users now use server-side search/filter.
 - NOT visually verified (no browser available to the AI) — check in the browser.
+
+## Mobile app (KazirangaFlavoursMobile, Expo SDK 54 / React Native) — aligned with the BE
+Run: `npm install --legacy-peer-deps`, copy `.env.example` → `.env` and set `EXPO_PUBLIC_API_URL` to the PC's LAN IP (phone/emulator cannot use localhost; Android emulator: `10.0.2.2`), then `npx expo start`. `npx tsc --noEmit` is clean and `npx expo export --platform android` bundles. NOT yet run on a device/emulator by the AI; live API test was blocked by the Atlas IP allowlist (see below).
+
+**Done**
+- API layer matched to the BE contract (`src/services/api/*`): orders (`orderId`, `finalPrice`, statusHistory, POST cancel, staff list/status endpoints for admin/vendor), auth (`getMe` fixed), addresses (mobile `fullName/pincode` ⇄ BE `name/postalCode`), wishlist (delete by row id), reviews (title), products (`/admin|vendor/products`), admin insights.
+- HTTP client: no default JSON Content-Type (Fastify rejects it on bodyless POSTs such as cancel/logout); 401 now signs out of Redux too; `.env`-driven base URL.
+- Cart: keyed by `_id`, uses discount price, persisted in AsyncStorage, re-validated against live catalogue (`useCartSync`); pricing mirrors BE (₹499 free shipping else ₹49, 5% GST) in `lib/pricing.ts`.
+- Live updates: `contexts/LiveContext.tsx` opens the same SSE stream as the web (`react-native-sse`), provides unread badge, in-app banner and `useLiveRefresh()`; used by orders, order detail, staff orders, notifications, admin dashboard.
+- Customer: order list + order detail with tracking timeline (`components/OrderTimeline.tsx`), cancel, checkout lands on the live order page, server-side product search/category, forgot password.
+- Staff: shared `screens/shared/StaffOrdersScreen.tsx` (admin + vendor; search, status filters, valid transitions, courier/tracking/ETA on ship); admin dashboard on `/admin/insights`; sellers approve/reject via `/admin/vendors/:id/verify`; admin tabs: Dashboard, Orders, Products, Alerts, More (Users, Sellers, Account).
+- Notifications screen for all roles with tab badge (`screens/shared/NotificationsScreen.tsx`).
+- Brand theme: palette in `src/theme/colors.ts` + screens recoloured to tea-green/gold/cream.
+
+**Next (mobile)**: run on device and fix visual issues; dark mode (ThemeContext exists but screens use a static light theme); push notifications (expo-notifications needs EAS project id + a BE device-token endpoint); vendor add/edit product form against `ProductInput`; image upload (S3); profile edit; real payments; Expo EAS build + HTTPS API URL for release.
