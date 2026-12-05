@@ -1,0 +1,27 @@
+[Unit]
+Description=Kaziranga Flavours API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=kaziranga
+Group=kaziranga
+WorkingDirectory=/opt/kaziranga/api
+EnvironmentFile=/etc/kaziranga/api.env
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/node dist/server.js
+Restart=always
+RestartSec=3
+# keep a runaway process from taking the whole 1 GB server down with it
+MemoryMax=700M
+
+# Hardening: the API only needs to read its own folder and talk to the network
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadOnlyPaths=/opt/kaziranga
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,10 @@
+# Caddy terminates HTTPS (free Let's Encrypt certificate, renewed automatically) and forwards to the API on localhost.
+# setup-server.sh replaces __API_DOMAIN__ with your real API hostname.
+__API_DOMAIN__ {
+	encode zstd gzip
+
+	reverse_proxy 127.0.0.1:3001 {
+		# live order updates use a long-lived event stream: send each message immediately, do not buffer
+		flush_interval -1
+	}
+}

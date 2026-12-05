@@ -1,15 +1,10 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
-import { mkdir, writeFile } from 'fs/promises';
-import { dirname, join } from 'path';
-import { fileURLToPath } from 'url';
 import { nanoid } from 'nanoid';
 import { config } from '../config/index.js';
+import { saveImage } from '../services/storage.js';
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-// Same folder app.ts serves under /uploads/
 /** Product photos never need more than this, whatever MAX_FILE_SIZE allows elsewhere. */
 const MAX_IMAGE_BYTES = Math.min(config.upload.maxFileSize, 5 * 1024 * 1024);
-const UPLOAD_ROOT = join(__dirname, '..', '..', 'uploads');
 
 /** Identify the real image type from its first bytes; the client-supplied mimetype/extension is never trusted. */
 const sniff = (b: Buffer): { ext: string } | null => {
@@ -39,10 +34,13 @@ export const uploadImage = async (request: FastifyRequest, reply: FastifyReply) 
   const kind = sniff(buffer);
   if (!kind) return reply.status(400).send({ success: false, message: 'Only JPG, PNG, WebP or GIF images are allowed' });
 
-  await mkdir(UPLOAD_ROOT, { recursive: true });
   const name = `${Date.now()}-${nanoid(10)}.${kind.ext}`;
-  await writeFile(join(UPLOAD_ROOT, name), buffer);
-
-  const origin = `${request.protocol}://${request.host}`;
-  reply.status(201).send({ success: true, data: { url: `${origin}/uploads/${name}` } });
+  let url: string;
+  try {
+    url = await saveImage(name, kind.ext, buffer, `${request.protocol}://${request.host}`);
+  } catch (err) {
+    request.log.error({ err }, 'image storage failed');
+    return reply.status(502).send({ success: false, message: 'Could not store the image, please try again' });
+  }
+  reply.status(201).send({ success: true, data: { url } });
 };

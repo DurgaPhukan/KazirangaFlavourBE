@@ -1,6 +1,6 @@
 # Dependencies
 node_modules/
-package-lock.json
+# package-lock.json is committed on purpose: the server installs exactly these versions (npm ci)
 yarn.lock
 pnpm-lock.yaml
 

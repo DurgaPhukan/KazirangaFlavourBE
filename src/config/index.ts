@@ -20,6 +20,23 @@ interface Config {
     maxFileSize: number;
     uploadDir: string;
   };
+  /** Where uploaded product photos live: the local ./uploads folder (dev) or an S3-compatible bucket (production). */
+  storage: {
+    driver: 'local' | 's3';
+    s3: {
+      bucket?: string;
+      region: string;
+      /** Public base URL that serves the bucket (CloudFront domain, or the bucket's own URL). No trailing slash. */
+      publicBaseUrl?: string;
+      /** Only for non-AWS S3-compatible stores such as Cloudflare R2. */
+      endpoint?: string;
+      keyPrefix: string;
+    };
+  };
+  /** Public https address of this API, used in the API docs. */
+  publicApiUrl?: string;
+  /** Swagger UI at /documentation. Off by default in production. */
+  enableDocs: boolean;
   pagination: {
     defaultPageSize: number;
     maxPageSize: number;
@@ -57,6 +74,18 @@ export const config: Config = {
     maxFileSize: parseInt(process.env.MAX_FILE_SIZE || '5242880', 10),
     uploadDir: process.env.UPLOAD_DIR || './uploads',
   },
+  storage: {
+    driver: process.env.STORAGE_DRIVER === 's3' ? 's3' : 'local',
+    s3: {
+      bucket: process.env.S3_BUCKET,
+      region: process.env.S3_REGION || process.env.AWS_REGION || 'ap-south-1',
+      publicBaseUrl: process.env.S3_PUBLIC_BASE_URL?.replace(/\/+$/, ''),
+      endpoint: process.env.S3_ENDPOINT,
+      keyPrefix: (process.env.S3_KEY_PREFIX ?? 'products/').replace(/^\/+/, ''),
+    },
+  },
+  publicApiUrl: process.env.PUBLIC_API_URL?.replace(/\/+$/, ''),
+  enableDocs: process.env.ENABLE_DOCS ? process.env.ENABLE_DOCS === 'true' : (process.env.NODE_ENV || 'development') !== 'production',
   pagination: {
     defaultPageSize: parseInt(process.env.DEFAULT_PAGE_SIZE || '12', 10),
     maxPageSize: parseInt(process.env.MAX_PAGE_SIZE || '100', 10),
@@ -84,4 +113,21 @@ if (config.env === 'production') {
   if (config.admin.password === 'Admin@123456') {
     throw new Error('Set a strong ADMIN_PASSWORD in production');
   }
+  if (config.mongodb.uri.startsWith('mongodb://localhost')) {
+    throw new Error('MONGODB_URI must point at your production database (it is still the localhost default)');
+  }
+  const origins = Array.isArray(config.cors.origin) ? config.cors.origin : [config.cors.origin];
+  if (origins.some((o) => !o.startsWith('https://'))) {
+    throw new Error('FRONTEND_URL must be the https:// address of your storefront in production (comma-separate several)');
+  }
+}
+
+// Storage must be fully configured whenever S3 is selected, in any environment
+if (config.storage.driver === 's3') {
+  const { bucket, publicBaseUrl } = config.storage.s3;
+  if (!bucket || !publicBaseUrl) {
+    throw new Error('STORAGE_DRIVER=s3 needs S3_BUCKET and S3_PUBLIC_BASE_URL (and AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY)');
+  }
+} else if (config.env === 'production') {
+  console.warn('⚠️  STORAGE_DRIVER is "local": uploaded photos live on this server disk and are lost if the server is rebuilt. Use STORAGE_DRIVER=s3.');
 }

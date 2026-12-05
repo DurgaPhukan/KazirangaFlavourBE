@@ -7,14 +7,10 @@ import rateLimit from '@fastify/rate-limit';
 import helmet from '@fastify/helmet';
 import swagger from '@fastify/swagger';
 import swaggerUi from '@fastify/swagger-ui';
-import { fileURLToPath } from 'url';
-import { dirname, join } from 'path';
 import { config } from './config/index.js';
 import { errorHandler } from './middleware/errorHandler.js';
 import routes from './routes/index.js';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
+import { LOCAL_UPLOAD_ROOT } from './services/storage.js';
 
 export const buildApp = async () => {
   const fastify = Fastify({
@@ -37,10 +33,9 @@ export const buildApp = async () => {
         },
       },
       servers: [
-        {
-          url: `http://${config.host}:${config.port}`,
-          description: 'Development server',
-        },
+        config.publicApiUrl
+          ? { url: config.publicApiUrl, description: 'Public API' }
+          : { url: `http://${config.host}:${config.port}`, description: 'Development server' },
       ],
       tags: [
         { name: 'Authentication', description: 'User authentication endpoints' },
@@ -62,16 +57,18 @@ export const buildApp = async () => {
     },
   });
 
-  // Register Swagger UI
-  await fastify.register(swaggerUi, {
-    routePrefix: '/documentation',
-    uiConfig: {
-      docExpansion: 'list',
-      deepLinking: true,
-    },
-    staticCSP: true,
-    transformStaticCSP: (header) => header,
-  });
+  // Register Swagger UI (off by default in production: ENABLE_DOCS=true to expose it)
+  if (config.enableDocs) {
+    await fastify.register(swaggerUi, {
+      routePrefix: '/documentation',
+      uiConfig: {
+        docExpansion: 'list',
+        deepLinking: true,
+      },
+      staticCSP: true,
+      transformStaticCSP: (header) => header,
+    });
+  }
 
   // Security headers (images are served cross-origin to the storefront)
   await fastify.register(helmet, {
@@ -97,11 +94,13 @@ export const buildApp = async () => {
     },
   });
 
-  // Register static file serving
-  await fastify.register(fastifyStatic, {
-    root: join(__dirname, '..', 'uploads'),
-    prefix: '/uploads/',
-  });
+  // Serve uploaded photos from disk only when they are stored locally (dev); with S3 they come from the bucket's URL
+  if (config.storage.driver === 'local') {
+    await fastify.register(fastifyStatic, {
+      root: LOCAL_UPLOAD_ROOT,
+      prefix: '/uploads/',
+    });
+  }
 
   // Register rate limiting
   await fastify.register(rateLimit, {

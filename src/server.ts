@@ -44,7 +44,7 @@ const startServer = async () => {
     });
 
     console.log(`\n🚀 Server is running on http://${config.host}:${config.port}`);
-    console.log(`📝 API Documentation: http://${config.host}:${config.port}/documentation`);
+    if (config.enableDocs) console.log(`📝 API Documentation: http://${config.host}:${config.port}/documentation`);
     console.log(`🏥 Health Check: http://${config.host}:${config.port}/api/health\n`);
     
     console.log('✅ Server started successfully and is now listening for requests');
