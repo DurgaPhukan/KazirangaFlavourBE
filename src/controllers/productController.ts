@@ -394,12 +394,12 @@ export const getProductsByCategory = async (request: FastifyRequest, reply: Fast
     const skip = (Number(page) - 1) * Number(limit);
 
     const [products, total] = await Promise.all([
-      Product.find({ categoryId, isActive: true })
+      Product.find({ category: categoryId, isActive: true })
         .populate('vendorId', 'shopName shopLogo')
         .skip(skip)
         .limit(Number(limit))
         .lean(),
-      Product.countDocuments({ categoryId, isActive: true }),
+      Product.countDocuments({ category: categoryId, isActive: true }),
     ]);
 
     reply.send({

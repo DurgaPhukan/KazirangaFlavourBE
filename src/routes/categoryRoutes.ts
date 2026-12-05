@@ -40,7 +40,7 @@ export default async function categoryRoutes(fastify: FastifyInstance) {
             data: {
               type: 'object',
               properties: {
-                category: { type: 'object' },
+                category: { type: 'object', additionalProperties: true },
               },
             },
           },
@@ -76,7 +76,7 @@ export default async function categoryRoutes(fastify: FastifyInstance) {
             data: { 
               type: 'object',
               properties: {
-                category: { type: 'object' }
+                category: { type: 'object', additionalProperties: true }
               }
             },
           },
@@ -118,7 +118,7 @@ export default async function categoryRoutes(fastify: FastifyInstance) {
             data: { 
               type: 'object',
               properties: {
-                category: { type: 'object' }
+                category: { type: 'object', additionalProperties: true }
               }
             },
           },
