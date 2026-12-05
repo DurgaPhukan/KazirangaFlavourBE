@@ -211,7 +211,10 @@ const hashToken = (t: string) => createHash('sha256').update(t).digest('hex');
 export const forgotPassword = async (request: FastifyRequest, reply: FastifyReply) => {
   const { email } = request.body as { email: string };
   const user = await User.findOne({ email: String(email).toLowerCase().trim() });
-  if (user && user.isActive) {
+  // A link was issued less than 2 minutes ago (it expires after 60): answer the same, send nothing,
+  // so nobody can flood one inbox by pressing the button repeatedly.
+  const issuedRecently = !!user?.passwordResetExpires && user.passwordResetExpires.getTime() - Date.now() > 58 * 60 * 1000;
+  if (user && user.isActive && !issuedRecently) {
     const token = randomBytes(32).toString('hex');
     user.passwordResetToken = hashToken(token); // only the hash is stored
     user.passwordResetExpires = new Date(Date.now() + 60 * 60 * 1000);
