@@ -11,6 +11,7 @@ import {
   updateInventory,
   getEarnings,
 } from '../controllers/vendorController.js';
+import { uploadImage } from '../controllers/uploadController.js';
 
 export default async function vendorRoutes(fastify: FastifyInstance) {
   // All vendor routes require authentication and vendor role
@@ -183,6 +184,12 @@ export default async function vendorRoutes(fastify: FastifyInstance) {
   // Analytics
   // Analytics
   fastify.get('/analytics', getAnalytics);
+
+  // Product image upload (JPG/PNG/WebP/GIF, one file per request)
+  fastify.post('/upload-image', {
+    config: { rateLimit: { max: 60, timeWindow: '15 minutes' } },
+    schema: { tags: ['Vendor'], summary: 'Upload a product image', security: [{ bearerAuth: [] }], consumes: ['multipart/form-data'] },
+  }, uploadImage);
 
   // Earnings
   fastify.get('/earnings', getEarnings);

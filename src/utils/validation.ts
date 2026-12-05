@@ -37,7 +37,8 @@ export const createProductSchema = z.object({
   discountPercent: z.number().min(0).max(100).optional(),
   category: z.string().min(1, 'Category is required'),
   subcategory: z.string().optional(),
-  images: z.array(z.string()).min(1, 'At least one image is required'),
+  // http(s) image URLs (pasted or from our upload endpoint); first one is the main image
+  images: z.array(z.string().trim().regex(/^https?:\/\/\S+$/i, 'Each image must be an http(s) URL')).min(1, 'At least one image is required').max(8, 'You can add up to 8 images'),
   weight: z.string().optional(),
   unit: z.string().optional(),
   stock: z.number().int().min(0, 'Stock cannot be negative').default(0),
@@ -45,7 +46,8 @@ export const createProductSchema = z.object({
   isFeatured: z.boolean().default(false),
 });
 
-export const updateProductSchema = createProductSchema.partial();
+// discountPrice: null removes the sale price
+export const updateProductSchema = createProductSchema.partial().extend({ discountPrice: z.number().positive().nullable().optional() });
 
 // Cart Schemas
 export const addToCartSchema = z.object({
@@ -148,6 +150,7 @@ export const productQuerySchema = z.object({
   category: z.string().optional(),
   search: z.string().optional(),
   q: z.string().optional(), // Alternative search parameter name
+  vendor: z.string().optional(), // only this seller's products
   minPrice: z.union([z.string(), z.number()]).optional().transform(val => val ? (typeof val === 'string' ? parseFloat(val) : val) : undefined),
   maxPrice: z.union([z.string(), z.number()]).optional().transform(val => val ? (typeof val === 'string' ? parseFloat(val) : val) : undefined),
   rating: z.union([z.string(), z.number()]).optional().transform(val => val ? (typeof val === 'string' ? parseInt(val) : val) : undefined),

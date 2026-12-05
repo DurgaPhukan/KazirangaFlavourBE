@@ -11,3 +11,4 @@ export { Address } from './Address.js';
 export { Wishlist } from './Wishlist.js';
 export { Notification } from './Notification.js';
 export { SupportTicket } from './SupportTicket.js';
+export { ReviewComment } from './ReviewComment.js';

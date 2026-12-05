@@ -62,6 +62,11 @@ const orderSchema = new Schema<IOrder>(
       required: true,
       ref: 'User',
     },
+    // One checkout becomes one order ("parcel") per seller. Parcels of the same checkout share checkoutId.
+    checkoutId: { type: String, index: true },
+    vendorId: { type: Schema.Types.ObjectId, ref: 'Vendor' },
+    parcelIndex: { type: Number, default: 1 },
+    parcelCount: { type: Number, default: 1 },
     items: {
       type: [orderItemSchema],
       required: true,

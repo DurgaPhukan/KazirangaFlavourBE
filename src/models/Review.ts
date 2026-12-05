@@ -15,8 +15,11 @@ const reviewSchema = new Schema<IReview>(
     },
     orderId: {
       type: String,
-      required: true,
       ref: 'Order',
+    },
+    likedBy: {
+      type: [String],
+      default: [],
     },
     rating: {
       type: Number,
@@ -26,8 +29,8 @@ const reviewSchema = new Schema<IReview>(
     },
     title: {
       type: String,
-      required: true,
       trim: true,
+      default: '',
     },
     comment: {
       type: String,
@@ -57,7 +60,7 @@ reviewSchema.index({ productId: 1, createdAt: -1 });
 reviewSchema.index({ userId: 1 });
 reviewSchema.index({ rating: -1 });
 
-// Compound index to ensure one review per user per product per order
-reviewSchema.index({ productId: 1, userId: 1, orderId: 1 }, { unique: true });
+// One review per user per product
+reviewSchema.index({ productId: 1, userId: 1 }, { unique: true });
 
 export const Review = mongoose.model<IReview>('Review', reviewSchema);

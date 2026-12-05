@@ -139,8 +139,11 @@ const seedDatabase = async () => {
     }
 
     // Create products with vendor ID
+    // Product.category is an ObjectId reference → map category names to the created category ids
+    const categoryIds = new Map(createdCategories.map((c) => [c.name, c._id!.toString()]));
     const productsWithVendor = sampleProducts.map(product => ({
       ...product,
+      category: categoryIds.get(product.category) ?? product.category,
       vendorId: vendorProfile!._id,  // Use ObjectId directly
       isActive: true,
     }));

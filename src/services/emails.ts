@@ -31,6 +31,28 @@ export const emailOrderPlaced = (to: string, name: string, order: any) =>
     `Order ${order.orderId} placed. Track it: ${orderUrl(order)}`
   );
 
+/** One email per checkout. With several sellers each seller's parcel is listed separately. */
+export const emailCheckoutPlaced = (to: string, name: string, orders: any[]) => {
+  const first = orders[0];
+  const multi = orders.length > 1;
+  const body = multi
+    ? `<p>Your items come from <b>${orders.length} different sellers</b>, so they will be packed and shipped separately — each parcel has its own confirmation and tracking, and may arrive on a different day.</p>${orders
+        .map((o, i) => `<p style="margin:18px 0 0;font-weight:bold">Parcel ${i + 1} of ${orders.length} · ${esc(o.sellerName || 'Seller')} <span style="font-weight:normal;color:#626c64">(${esc(o.orderId)})</span></p>${itemsTable(o)}`)
+        .join('')}`
+    : `<p>Order <b>${esc(first.orderId)}</b> is placed. The seller will confirm it shortly and you'll get another email when it ships.</p>${itemsTable(first)}`;
+  const grand = orders.reduce((s, o) => s + (o.finalPrice || 0), 0);
+  return sendMail(
+    to,
+    multi ? `Order placed — ${orders.length} parcels` : `Order ${first.orderId} received`,
+    layout(
+      `Thanks ${esc(name)}, we've got your order!`,
+      `${body}${multi ? `<p style="font-size:15px"><b>Grand total: ${inr(grand)}</b></p>` : ''}<p style="font-size:14px;color:#626c64">Payment: ${first.paymentMethod === 'cod' ? 'Cash on delivery (pay each parcel on delivery)' : esc(first.paymentMethod)}<br>Delivering to ${esc(first.shippingAddress?.name)}, ${esc(first.shippingAddress?.addressLine1)}, ${esc(first.shippingAddress?.city)} ${esc(first.shippingAddress?.postalCode)}</p>`,
+      { label: multi ? 'Track your parcels' : 'Track your order', url: multi ? `${siteUrl()}/order-success/${first.checkoutId}` : orderUrl(first) }
+    ),
+    multi ? `Your order was split into ${orders.length} parcels from different sellers. Track them: ${siteUrl()}/order-success/${first.checkoutId}` : `Order ${first.orderId} placed. Track it: ${orderUrl(first)}`
+  );
+};
+
 const STATUS_COPY: Record<string, [string, string]> = {
   confirmed: ['Your order is confirmed', 'The seller has accepted your order and will start packing it soon.'],
   processing: ['We are packing your order', 'Your goodies are being packed with care.'],
@@ -51,7 +73,7 @@ export const emailOrderStatus = (to: string, name: string, order: any, status: s
   return sendMail(
     to,
     `${copy[0]} — ${order.orderId}`,
-    layout(`Hi ${esc(name)}: ${esc(copy[0].toLowerCase())}`, `<p>${copy[1]}</p><p style="color:#626c64;font-size:14px">Order ${esc(order.orderId)}</p>${ship}`, { label: 'View order', url: orderUrl(order) }),
+    layout(`Hi ${esc(name)}: ${esc(copy[0].toLowerCase())}`, `<p>${copy[1]}</p><p style="color:#626c64;font-size:14px">${order.parcelCount > 1 ? `Parcel ${order.parcelIndex} of ${order.parcelCount} · ` : ''}Order ${esc(order.orderId)}</p>${itemsTable(order)}${ship}`, { label: 'View order', url: orderUrl(order) }),
     `${copy[0]} — order ${order.orderId}. ${orderUrl(order)}`
   );
 };

@@ -2,7 +2,9 @@ import type { FastifyRequest, FastifyReply } from 'fastify';
 import { Order, Product, Cart, Vendor } from '../models/index.js';
 import { createOrderSchema, updateOrderStatusSchema } from '../utils/validation.js';
 import { getPaginationParams } from '../utils/helpers.js';
-import { emailOrderPlaced } from '../services/emails.js';
+import { emailCheckoutPlaced } from '../services/emails.js';
+import { nanoid } from 'nanoid';
+import mongoose from 'mongoose';
 import { User } from '../models/index.js';
 import { transitionOrder, announce, TransitionError } from '../services/orderLifecycle.js';
 import { notifyAdmins, notifyNewOrder, createNotification, notifyLowStock } from '../utils/notificationHelper.js';
@@ -57,37 +59,73 @@ export const createOrder = async (request: FastifyRequest, reply: FastifyReply) 
       reserved.push({ id: String(item.productId), qty: item.quantity });
     }
 
-    // Calculate amounts (kept in sync with the storefront: free shipping from ₹499, flat ₹49, 5% GST)
-    const totalAmount = orderItems.reduce((sum, item) => sum + item.price * item.quantity, 0);
-    const shippingCost = totalAmount >= 499 ? 0 : 49;
-    const taxAmount = Math.round(totalAmount * 0.05);
-    const finalPrice = totalAmount + shippingCost + taxAmount;
+    // Split the cart into one order ("parcel") per seller. Each seller accepts, packs, ships and tracks
+    // only their own parcel, so one slow seller never holds up another.
+    const byVendor = new Map<string, typeof orderItems>();
+    for (const item of orderItems) {
+      const key = String(item.vendorId);
+      byVendor.set(key, [...(byVendor.get(key) ?? []), item]);
+    }
+    const groups = [...byVendor.entries()];
 
-    // Create order (release reserved stock if it fails)
-    let order;
+    // Cart-level totals (kept in sync with the storefront: free shipping from ₹499, flat ₹49, 5% GST),
+    // then shared out across parcels in proportion to their value so the grand total is unchanged.
+    const cartTotal = orderItems.reduce((sum, item) => sum + item.price * item.quantity, 0);
+    const cartShipping = cartTotal >= 499 ? 0 : 49;
+    const cartTax = Math.round(cartTotal * 0.05);
+    const share = (amount: number, part: number, isLast: boolean, usedSoFar: number) =>
+      isLast ? amount - usedSoFar : Math.round((amount * part) / cartTotal);
+
+    const checkoutId = `CHK-${nanoid(8).toUpperCase()}`;
+    const base = nanoid(10).toUpperCase();
+    const vendorDocs = await Vendor.find({ _id: { $in: groups.map(([id]) => id) } }).select('userId shopName').lean();
+    const vendorById = new Map(vendorDocs.map((v: any) => [String(v._id), v]));
+
+    const created: any[] = [];
     try {
-      order = await Order.create({
-      customerId: request.user.id,
-      items: orderItems,
-      shippingAddress: validatedData.shippingAddress,
-      billingAddress: billingAddress,
-      paymentMethod: validatedData.paymentMethod,
-      totalAmount,
-      shippingCost,
-      discount: 0,
-      taxAmount,
-      finalPrice,
-      notes: validatedData.notes,
-      // Payment status: COD stays as 'cod', online payments are 'processing' until confirmed
-      paymentStatus: validatedData.paymentMethod === 'cod' ? 'cod' : 'processing',
-      // Every order starts as 'pending' until the seller confirms it
-      status: 'pending',
-      statusHistory: [{ status: 'pending', at: new Date(), note: 'Order placed', byRole: 'customer' }],
-      });
+      let shipUsed = 0;
+      let taxUsed = 0;
+      for (let i = 0; i < groups.length; i++) {
+        const [vendorId, items] = groups[i];
+        const subtotal = items.reduce((sum, it) => sum + it.price * it.quantity, 0);
+        const last = i === groups.length - 1;
+        const shippingCost = share(cartShipping, subtotal, last, shipUsed);
+        const taxAmount = share(cartTax, subtotal, last, taxUsed);
+        shipUsed += shippingCost;
+        taxUsed += taxAmount;
+        const doc = await Order.create({
+          orderId: groups.length > 1 ? `ORD-${base}-${i + 1}` : `ORD-${base}`,
+          checkoutId,
+          vendorId,
+          parcelIndex: i + 1,
+          parcelCount: groups.length,
+          customerId: request.user.id,
+          items,
+          shippingAddress: validatedData.shippingAddress,
+          billingAddress,
+          paymentMethod: validatedData.paymentMethod,
+          totalAmount: subtotal,
+          shippingCost,
+          discount: 0,
+          taxAmount,
+          finalPrice: subtotal + shippingCost + taxAmount,
+          notes: validatedData.notes,
+          // COD stays 'cod' (collected per parcel on delivery); online payments are 'processing' until confirmed
+          paymentStatus: validatedData.paymentMethod === 'cod' ? 'cod' : 'processing',
+          // Every parcel starts as 'pending' until ITS seller confirms it
+          status: 'pending',
+          statusHistory: [{ status: 'pending', at: new Date(), note: 'Order placed', byRole: 'customer' }],
+        });
+        created.push(doc);
+      }
     } catch (err) {
+      // all-or-nothing: undo any parcels created and release the reserved stock
+      if (created.length) await Order.deleteMany({ _id: { $in: created.map((c) => c._id) } });
       for (const r of reserved) await Product.updateOne({ _id: r.id }, { $inc: { stock: r.qty } });
       throw err;
     }
+    const order = created[0];
+    const finalPrice = created.reduce((sum, o) => sum + o.finalPrice, 0);
 
     // Low-stock alerts (stock was already reserved above)
     for (const item of orderItems) {
@@ -95,69 +133,46 @@ export const createOrder = async (request: FastifyRequest, reply: FastifyReply) 
       if (product && product.stock === 0) {
         void notifyAdmins({ type: 'system', title: 'Out of stock', message: `${product.name} just sold out`, actionUrl: '/admin/products', priority: 'high' });
       }
-
-      // Notify vendor if stock is low (below 10 units)
       if (product && product.stock <= 10 && product.stock > 0) {
         try {
           const vendor = await Vendor.findById(product.vendorId);
-          if (vendor) {
-            await notifyLowStock(
-              vendor.userId.toString(),
-              product._id.toString(),
-              product.name,
-              product.stock
-            );
-          }
+          if (vendor) await notifyLowStock(vendor.userId.toString(), product._id.toString(), product.name, product.stock);
         } catch (notifError) {
           console.error('Failed to send low stock notification:', notifError);
         }
       }
     }
 
-    announce(order, 'order:new', 'New order received');
-    void notifyAdmins({ type: 'order', title: 'New order', message: `Order #${order.orderId} for ₹${Math.round(order.finalPrice)} was just placed`, actionUrl: '/admin/orders', priority: 'medium' });
-    User.findById(request.user.id).select('email firstName').then((u) => { if (u) void emailOrderPlaced(u.email, u.firstName, order); }).catch(() => undefined);
+    // Live updates: each parcel reaches the customer and ONLY its own seller
+    for (const o of created) void announce(o, 'order:new', 'New order received');
+    void notifyAdmins({
+      type: 'order', title: 'New order',
+      message: `Order #${order.orderId}${created.length > 1 ? ` (+${created.length - 1} more parcels)` : ''} for ₹${Math.round(finalPrice)} was just placed`,
+      actionUrl: '/admin/orders', priority: 'medium',
+    });
+    const emailOrders = created.map((o) => ({ ...o.toObject(), sellerName: (vendorById.get(String(o.vendorId)) as any)?.shopName }));
+    User.findById(request.user.id).select('email firstName').then((u) => { if (u) void emailCheckoutPlaced(u.email, u.firstName, emailOrders); }).catch(() => undefined);
 
     // Clear cart
-    await Cart.findOneAndUpdate(
-      { userId: request.user.id },
-      { items: [], totalPrice: 0 }
-    );
+    await Cart.findOneAndUpdate({ userId: request.user.id }, { items: [], totalPrice: 0 });
 
-    // Send notifications
+    // Notifications
     try {
-      console.log('🔔 Sending order creation notifications...');
-      
-      // Notify customer about order confirmation
       await createNotification({
         userId: request.user.id,
         type: 'order',
         title: 'Order Placed Successfully',
-        message: `Your order #${order.orderId} has been placed successfully. Total: ₹${finalPrice.toFixed(2)}`,
+        message: created.length > 1
+          ? `Your order was split into ${created.length} parcels from different sellers (total ₹${finalPrice.toFixed(2)}). Each parcel is confirmed and tracked separately.`
+          : `Your order #${order.orderId} has been placed successfully. Total: ₹${finalPrice.toFixed(2)}`,
         data: { orderId: order._id.toString() },
-        actionUrl: `/orders/${order._id}`,
+        actionUrl: created.length > 1 ? `/order-success/${checkoutId}` : `/orders/${order._id}`,
         priority: 'high',
       });
-      console.log('✅ Customer notification sent');
-
-      // Notify all vendors who have items in this order
-      const vendorIds = [...new Set(orderItems.map(item => item.vendorId.toString()))];
-      console.log('📦 Notifying vendors:', vendorIds);
-      
-      for (const vendorId of vendorIds) {
-        const vendor = await Vendor.findById(vendorId);
-        if (vendor) {
-          console.log('Vendor found:', { vendorId, userId: vendor.userId });
-          await notifyNewOrder(
-            vendor.userId.toString(),
-            order._id.toString(),
-            order.orderId
-          );
-        } else {
-          console.warn('⚠️ Vendor not found:', vendorId);
-        }
+      for (const o of created) {
+        const vendor: any = vendorById.get(String(o.vendorId));
+        if (vendor) await notifyNewOrder(String(vendor.userId), o._id.toString(), o.orderId);
       }
-      console.log('✅ All order notifications sent');
     } catch (notifError) {
       console.error('❌ Failed to send order notifications:', notifError);
       // Don't fail the order creation if notification fails
@@ -165,8 +180,9 @@ export const createOrder = async (request: FastifyRequest, reply: FastifyReply) 
 
     reply.status(201).send({
       success: true,
-      message: 'Order created successfully',
-      data: { order },
+      message: created.length > 1 ? `Order placed — split into ${created.length} parcels` : 'Order created successfully',
+      // `order` is the first parcel (kept for older clients); `orders` has every parcel
+      data: { order, orders: created, checkoutId },
     });
   } catch (error: any) {
     if (error.name === 'ZodError') {
@@ -184,6 +200,35 @@ export const createOrder = async (request: FastifyRequest, reply: FastifyReply) 
     }
     throw error;
   }
+};
+
+const sellerOf = (order: any): string | undefined => {
+  const v = order.items?.[0]?.vendorId;
+  return v && typeof v === 'object' ? v.shopName : undefined;
+};
+const withSeller = (order: any) => ({ ...order, _id: String(order._id), sellerName: sellerOf(order) });
+
+/**
+ * All parcels of one checkout. `ref` is the checkoutId, or the _id of any parcel
+ * (older orders placed before parcels existed have no checkoutId and are returned alone).
+ */
+export const getOrderGroup = async (request: FastifyRequest<{ Params: { ref: string } }>, reply: FastifyReply) => {
+  const { ref } = request.params;
+  let filter: any;
+  if (mongoose.isValidObjectId(ref)) {
+    const one: any = await Order.findOne({ _id: ref, customerId: request.user.id }).select('checkoutId').lean();
+    if (!one) return reply.status(404).send({ success: false, message: 'Order not found' });
+    filter = one.checkoutId ? { checkoutId: one.checkoutId, customerId: request.user.id } : { _id: ref };
+  } else {
+    filter = { checkoutId: ref, customerId: request.user.id };
+  }
+  const orders = await Order.find(filter)
+    .sort({ parcelIndex: 1, createdAt: 1 })
+    .populate('items.productId', 'name images price')
+    .populate('items.vendorId', 'shopName')
+    .lean();
+  if (!orders.length) return reply.status(404).send({ success: false, message: 'Order not found' });
+  reply.send({ success: true, data: { checkoutId: (orders[0] as any).checkoutId ?? null, orders: orders.map(withSeller) } });
 };
 
 export const getOrders = async (request: FastifyRequest, reply: FastifyReply) => {
@@ -204,28 +249,7 @@ export const getOrders = async (request: FastifyRequest, reply: FastifyReply) =>
 
     const total = await Order.countDocuments(filter);
 
-    // Explicitly map to ensure all fields are included
-    const plainOrders = orders.map((order: any) => ({
-      _id: order._id?.toString(),
-      orderId: order.orderId,
-      customerId: order.customerId,
-      items: order.items?.map((item: any) => ({
-        productId: item.productId,
-        vendorId: item.vendorId,
-        name: item.name,
-        price: item.price,
-        quantity: item.quantity,
-        image: item.image,
-      })) || [],
-      shippingAddress: order.shippingAddress,
-      billingAddress: order.billingAddress,
-      paymentMethod: order.paymentMethod,
-      paymentStatus: order.paymentStatus,
-      status: order.status,
-      totalAmount: order.totalAmount,
-      createdAt: order.createdAt,
-      updatedAt: order.updatedAt,
-    }));
+    const plainOrders = orders.map(withSeller);
 
     return reply.send({
       success: true,
@@ -280,9 +304,22 @@ export const getOrderById = async (
       }
     }
 
+    let siblings: any[] = [];
+    if ((order as any).checkoutId && (order as any).parcelCount > 1) {
+      const others = await Order.find({ checkoutId: (order as any).checkoutId, _id: { $ne: order._id } })
+        .sort({ parcelIndex: 1 })
+        .populate('items.vendorId', 'shopName')
+        .select('orderId status parcelIndex parcelCount items finalPrice')
+        .lean();
+      siblings = others.map((o: any) => ({
+        _id: String(o._id), orderId: o.orderId, status: o.status, parcelIndex: o.parcelIndex, parcelCount: o.parcelCount,
+        sellerName: sellerOf(o), itemCount: o.items.reduce((n: number, i: any) => n + i.quantity, 0), finalPrice: o.finalPrice,
+      }));
+    }
+
     reply.send({
       success: true,
-      data: { order },
+      data: { order: { ...order, sellerName: sellerOf(order), siblings } },
     });
   } catch (error) {
     throw error;
@@ -297,6 +334,13 @@ export const updateOrderStatus = async (
   const order = await Order.findById(request.params.id);
   if (!order) {
     return reply.status(404).send({ success: false, message: 'Order not found' });
+  }
+  // A seller may only move parcels that contain their own products
+  if (request.user.role === 'vendor') {
+    const vendor = await Vendor.findOne({ userId: request.user.id }).select('_id');
+    if (!vendor || !order.items.some((i: any) => String(i.vendorId) === String(vendor._id))) {
+      return reply.status(403).send({ success: false, message: 'This order does not contain your products' });
+    }
   }
   try {
     await transitionOrder(order, data.status, {

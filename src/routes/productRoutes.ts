@@ -16,6 +16,10 @@ import {
   addProductReview,
   updateProductReview,
   deleteProductReview,
+  toggleReviewLike,
+  getReviewComments,
+  addReviewComment,
+  deleteReviewComment,
 } from '../controllers/reviewController.js';
 
 export default async function productRoutes(fastify: FastifyInstance) {
@@ -158,7 +162,7 @@ export default async function productRoutes(fastify: FastifyInstance) {
             data: { 
               type: 'object',
               properties: {
-                product: { type: 'object' }
+                product: { type: 'object', additionalProperties: true }
               }
             },
           },
@@ -200,7 +204,7 @@ export default async function productRoutes(fastify: FastifyInstance) {
             data: { 
               type: 'object',
               properties: {
-                product: { type: 'object' }
+                product: { type: 'object', additionalProperties: true }
               }
             },
           },
@@ -318,9 +322,10 @@ export default async function productRoutes(fastify: FastifyInstance) {
             success: { type: 'boolean' },
             data: { 
               type: 'object',
+              additionalProperties: true,
               properties: {
-                reviews: { type: 'array' },
-                pagination: { type: 'object' }
+                reviews: { type: 'array', items: { type: 'object', additionalProperties: true } },
+                pagination: { type: 'object', additionalProperties: true }
               }
             },
           },
@@ -345,11 +350,11 @@ export default async function productRoutes(fastify: FastifyInstance) {
       },
       body: {
         type: 'object',
-        required: ['rating', 'title', 'comment'],
+        required: ['rating', 'comment'],
         properties: {
           rating: { type: 'number', minimum: 1, maximum: 5 },
-          title: { type: 'string', minLength: 5 },
-          comment: { type: 'string', minLength: 10 },
+          title: { type: 'string', maxLength: 120 },
+          comment: { type: 'string', minLength: 3, maxLength: 2000 },
         },
       },
       response: {
@@ -362,7 +367,7 @@ export default async function productRoutes(fastify: FastifyInstance) {
             data: { 
               type: 'object',
               properties: {
-                review: { type: 'object' }
+                review: { type: 'object', additionalProperties: true }
               }
             },
           },
@@ -389,8 +394,8 @@ export default async function productRoutes(fastify: FastifyInstance) {
         type: 'object',
         properties: {
           rating: { type: 'number', minimum: 1, maximum: 5 },
-          title: { type: 'string', minLength: 5 },
-          comment: { type: 'string', minLength: 10 },
+          title: { type: 'string', maxLength: 120 },
+          comment: { type: 'string', minLength: 3, maxLength: 2000 },
         },
       },
       response: {
@@ -403,7 +408,7 @@ export default async function productRoutes(fastify: FastifyInstance) {
             data: { 
               type: 'object',
               properties: {
-                review: { type: 'object' }
+                review: { type: 'object', additionalProperties: true }
               }
             },
           },
@@ -438,4 +443,27 @@ export default async function productRoutes(fastify: FastifyInstance) {
       },
     },
   }, deleteProductReview);
+
+  // Review likes & comments
+  fastify.post('/reviews/:id/like', {
+    onRequest: [authenticate],
+    schema: { tags: ['Products'], summary: 'Like / unlike a review', security: [{ bearerAuth: [] }] },
+  }, toggleReviewLike);
+
+  fastify.get('/reviews/:id/comments', {
+    schema: { tags: ['Products'], summary: 'List comments on a review' },
+  }, getReviewComments);
+
+  fastify.post('/reviews/:id/comments', {
+    onRequest: [authenticate],
+    schema: {
+      tags: ['Products'], summary: 'Comment on a review', security: [{ bearerAuth: [] }],
+      body: { type: 'object', required: ['text'], properties: { text: { type: 'string', minLength: 1, maxLength: 1000 } } },
+    },
+  }, addReviewComment);
+
+  fastify.delete('/review-comments/:commentId', {
+    onRequest: [authenticate],
+    schema: { tags: ['Products'], summary: 'Delete your comment', security: [{ bearerAuth: [] }] },
+  }, deleteReviewComment);
 }

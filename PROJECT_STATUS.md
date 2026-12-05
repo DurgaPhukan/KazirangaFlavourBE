@@ -122,3 +122,7 @@ Run: `npm install --legacy-peer-deps`, copy `.env.example` → `.env` and set `E
 - Brand theme: palette in `src/theme/colors.ts` + screens recoloured to tea-green/gold/cream.
 
 **Next (mobile)**: run on device and fix visual issues; dark mode (ThemeContext exists but screens use a static light theme); push notifications (expo-notifications needs EAS project id + a BE device-token endpoint); vendor add/edit product form against `ProductInput`; image upload (S3); profile edit; real payments; Expo EAS build + HTTPS API URL for release.
+
+## Seeding test data
+`npm run seed` (BE) runs `src/scripts/seed-demo.ts`: **wipes every collection** then creates admin, 2 approved sellers + 1 pending seller application, 5 customers with addresses, ~160 products (a few low-stock/sold-out/hidden), 30 orders in every lifecycle state over the last 14 days (with status history, courier/tracking), reviews, wishlists, carts, coupons (WELCOME10, FLAT50, expired OLDDEAL) and notifications for every role. It prints the demo accounts when done and refuses to run with NODE_ENV=production unless `--force`. `npm run seed:basic` is the old catalogue-only seed; `seed:full` / `seed:prod` are unchanged. Needs MONGODB_URI etc. from `.env`.
+Accounts: admin@ / Admin@123456; vendor@, vendor2@, vendor3@(pending) / Vendor@123; customer@ … customer5@ / Customer@123 (all @kazirangaflavours.com).

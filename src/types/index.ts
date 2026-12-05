@@ -99,6 +99,10 @@ export interface IOrder {
   _id?: string;
   orderId: string;
   customerId: string;
+  checkoutId?: string;
+  vendorId?: string;
+  parcelIndex?: number;
+  parcelCount?: number;
   items: IOrderItem[];
   shippingAddress: IAddress;
   billingAddress: IAddress;
@@ -147,9 +151,10 @@ export interface IReview {
   _id?: string;
   productId: string;
   userId: string;
-  orderId: string;
+  orderId?: string;
+  likedBy?: string[];
   rating: number;
-  title: string;
+  title?: string;
   comment: string;
   images?: string[];
   helpful: number;

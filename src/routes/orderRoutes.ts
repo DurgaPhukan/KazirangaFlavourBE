@@ -4,6 +4,7 @@ import {
   createOrder,
   getOrders,
   getOrderById,
+  getOrderGroup,
   updateOrderStatus,
   cancelMyOrder,
 } from '../controllers/orderController.js';
@@ -61,6 +62,16 @@ export default async function orderRoutes(fastify: FastifyInstance) {
       },
     },
   }, getOrders);
+
+  fastify.get('/group/:ref', {
+    schema: {
+      tags: ['Orders'],
+      summary: 'Get every parcel of one checkout',
+      description: 'A checkout with items from several sellers is split into one order (parcel) per seller. ref = checkoutId or any parcel id.',
+      security: [{ bearerAuth: [] }],
+      params: { type: 'object', required: ['ref'], properties: { ref: { type: 'string' } } },
+    },
+  }, async (request, reply) => await getOrderGroup(request as any, reply));
 
   fastify.get('/:id', {
     schema: {
